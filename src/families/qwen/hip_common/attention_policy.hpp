@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <utility>
 
 #include "src/families/qwen/hip_common/execution_policy.hpp"
@@ -18,9 +19,32 @@
 namespace gufo::hip::detail {
 
 inline constexpr std::size_t kOptimizedAttentionMinBatch{1024};
-inline constexpr std::uint32_t kTiledAttentionQueryHeads{24};
-inline constexpr std::uint32_t kTiledAttentionKvHeads{4};
 inline constexpr std::uint32_t kTiledAttentionHeadDim{256};
+
+/// Head geometries the tiled and WMMA prefill kernels are instantiated for.
+/// The per-block work (two query heads of one KV group) does not depend on the
+/// head counts; they only set strides and the query-to-KV head mapping, so a
+/// new geometry needs an entry here and a matching instantiation in both
+/// kernels' launchers. The GQA ratio must be even.
+struct TiledAttentionHeadShape {
+  std::uint32_t query_heads;
+  std::uint32_t kv_heads;
+};
+inline constexpr TiledAttentionHeadShape kTiledAttentionShape27B{24, 4};
+inline constexpr TiledAttentionHeadShape kTiledAttentionShape35BA3B{16, 2};
+// The launchers pick an instantiation by query-head count alone.
+static_assert(kTiledAttentionShape27B.query_heads !=
+              kTiledAttentionShape35BA3B.query_heads);
+
+[[nodiscard]] constexpr bool IsTiledAttentionHeadShape(
+    std::uint32_t query_heads, std::uint32_t kv_heads) noexcept {
+  for (const auto shape : {kTiledAttentionShape27B, kTiledAttentionShape35BA3B}) {
+    if (query_heads == shape.query_heads && kv_heads == shape.kv_heads) {
+      return true;
+    }
+  }
+  return false;
+}
 inline constexpr std::size_t kSplitKDecodeAttentionMinContext{128};
 inline constexpr std::uint32_t kSplitKDecodeAttentionMaxSplits{32};
 inline constexpr std::uint32_t kFusedQkNormMaxHeadDim{256};
@@ -110,10 +134,12 @@ struct AcceleratedAttentionShape {
 // The accelerated shape set. Membership is the single geometry the tiled
 // kernels are written for; adding a geometry is a new row here rather than a
 // new branch in the support predicate.
-inline constexpr std::array<AcceleratedAttentionShape, 1>
+inline constexpr std::array<AcceleratedAttentionShape, 2>
     kAcceleratedAttentionShapes{{
-        {kTiledAttentionQueryHeads, kTiledAttentionKvHeads,
+        {kTiledAttentionShape27B.query_heads, kTiledAttentionShape27B.kv_heads,
          kTiledAttentionHeadDim},
+        {kTiledAttentionShape35BA3B.query_heads,
+         kTiledAttentionShape35BA3B.kv_heads, kTiledAttentionHeadDim},
     }};
 
 [[nodiscard]] constexpr bool IsAcceleratedAttentionShape(

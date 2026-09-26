@@ -693,6 +693,26 @@ extern "C" int qwen4exp_mmq_q6_K_moe_raw(
                                             nullptr, nullptr);
 }
 
+extern "C" int qwen4exp_mmq_q8_0_moe_pair(
+    const void * W_a, const void * W_b, const float * X, const int32_t * ids,
+    float * out_a, float * out_b, int M, int K, int n_tokens, int n_experts,
+    int n_expert_used, hipStream_t stream) {
+    if (!W_b || !out_b) return -1;
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q8_0>("qwen4exp_mmq_q8_0_moe_pair",
+        W_a, X, ids, out_a, M, K, n_tokens, n_experts, n_expert_used, stream,
+        W_b, out_b);
+}
+
+extern "C" int qwen4exp_mmq_q6_K_moe_pair(
+    const void * W_a, const void * W_b, const float * X, const int32_t * ids,
+    float * out_a, float * out_b, int M, int K, int n_tokens, int n_experts,
+    int n_expert_used, hipStream_t stream) {
+    if (!W_b || !out_b) return -1;
+    return qwen4exp_mmq_moe_impl<GGML_TYPE_Q6_K>("qwen4exp_mmq_q6_K_moe_pair",
+        W_a, X, ids, out_a, M, K, n_tokens, n_experts, n_expert_used, stream,
+        W_b, out_b);
+}
+
 extern "C" int qwen4exp_mmq_q4_K_moe_pair_unique(
     const void * W_a, const void * W_b, const float * X, const int32_t * ids,
     float * out_a, float * out_b, int M, int K, int n_tokens, int n_experts,

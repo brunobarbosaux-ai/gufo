@@ -78,9 +78,11 @@ void TestAcceleratedShapeTable() {
   using gufo::hip::detail::IsTiledAttentionSupported;
   using gufo::hip::detail::kAcceleratedAttentionShapes;
 
-  // The table holds exactly one triple, and it is the accelerated geometry.
-  Check(kAcceleratedAttentionShapes.size() == 1,
-        "exactly one accelerated shape is seeded");
+  // The table holds the 27B geometry and Strycast's 35B-A3B geometry.
+  Check(kAcceleratedAttentionShapes.size() == 2,
+        "the 27B and 35B-A3B shapes are seeded");
+  Check(IsAcceleratedAttentionShape(16, 2, 256),
+        "the 35B-A3B geometry is a table member");
   constexpr AcceleratedAttentionShape kSeeded{24, 4, 256};
   Check(
       kAcceleratedAttentionShapes[0].num_heads == kSeeded.num_heads &&
@@ -108,7 +110,7 @@ void TestAcceleratedShapeTable() {
   // heads == 24 && kv_heads == 4 && head_dim == 256. Adding a row to the
   // table reddens this test, which is the point.
   for (const std::uint32_t num_heads : {0U, 16U, 24U, 32U, 64U}) {
-    for (const std::uint32_t num_kv_heads : {0U, 1U, 4U, 8U}) {
+    for (const std::uint32_t num_kv_heads : {0U, 1U, 2U, 4U, 8U}) {
       for (const std::uint32_t head_dim : {0U, 64U, 128U, 256U, 512U}) {
         const AttentionSupportParams params{.batch_size = 1024,
                                             .start_pos = 0,
@@ -119,9 +121,10 @@ void TestAcceleratedShapeTable() {
                                             .has_k_cache_f16 = true,
                                             .has_v_cache_f16 = true};
         const bool accelerated =
-            num_heads == 24 && num_kv_heads == 4 && head_dim == 256;
+            head_dim == 256 && ((num_heads == 24 && num_kv_heads == 4) ||
+                                (num_heads == 16 && num_kv_heads == 2));
         Check(IsTiledAttentionSupported(params) == accelerated,
-              "the predicate admits exactly the pre-table accelerated shape");
+              "the predicate admits exactly the table's shapes");
       }
     }
   }
@@ -175,6 +178,10 @@ void TestBackendSupportPredicates() {
         "cached prefix reaches exact capacity");
   params.start_pos = 3073;
   Check(!IsTiledAttentionSupported(params), "cached prefix exceeds capacity");
+  params = valid;
+  params.num_heads = 16;
+  params.num_kv_heads = 2;
+  Check(IsTiledAttentionSupported(params), "35B-A3B attention geometry");
   params = valid;
   params.num_heads = 16;
   Check(!IsTiledAttentionSupported(params), "unsupported query-head count");
