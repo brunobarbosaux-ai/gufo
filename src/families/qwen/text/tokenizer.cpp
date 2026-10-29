@@ -24,6 +24,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
 
 namespace gufo::tokenization {
 
@@ -715,6 +716,8 @@ std::unique_ptr<QwenTokenizer> QwenTokenizer::CreateFromGguf(
   if (tokenizer == nullptr) {
     return nullptr;
   }
+  tokenizer->ornith_chat_template_ = QwenChatTemplate::IsOrnithTemplate(
+      reader.GetMetadataString("tokenizer.chat_template").value_or(""));
   // Qwen4 keeps the Qwen3.5 vocabulary and split, but its reference encoder
   // (tiktoken) applies no Unicode normalization.
   if (const auto pre = reader.GetMetadataString("tokenizer.ggml.pre");

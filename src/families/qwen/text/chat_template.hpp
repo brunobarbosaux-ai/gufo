@@ -11,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "gufo/ext/text.hpp"
+#include <gufo/ext/text.hpp>
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/model/reasoning.hpp"
@@ -114,6 +114,9 @@ enum class QwenChatDialect : std::uint8_t {
   /// tool turns in place, tight `<think>...</think>` blocks, and each data
   /// segment tokenized on its own.
   kQwen4,
+  /// Ornith 1.5 (a Qwen3.5 fine-tune): the Qwen3.8 protocol, keeping every
+  /// assistant turn's reasoning and no effort instruction.
+  kOrnith,
 };
 
 /// Formatting options for rendering a conversation into a text prompt.
@@ -156,6 +159,10 @@ inline constexpr std::size_t kMaxRenderedBytesPerToken = 128;
     const ReasoningOptions& reasoning, bool add_vision_id = false,
     QwenChatDialect dialect = QwenChatDialect::kQwen38);
 
+/// Ornith preserves all assistant reasoning and has no effort instruction.
+[[nodiscard]] ChatTemplateOptions ResolveOrnithChatOptions(
+    const ReasoningOptions& reasoning, bool add_vision_id = false);
+
 /// Deterministic, bounded Qwen ChatML formatter.
 class QwenChatTemplate {
 public:
@@ -163,6 +170,7 @@ public:
     kLegacyChatMl,
     kQwen38Reasoning,
     kQwen4Encoding,
+    kOrnith,
   };
 
   ~QwenChatTemplate() = default;
@@ -231,6 +239,13 @@ public:
   /// other template.
   [[nodiscard]] static QwenChatDialect DialectOf(
       const core::GgufReader& reader) noexcept;
+
+  [[nodiscard]] static constexpr std::string_view
+  OrnithTemplateSha256() noexcept {
+    return "9dd2fbd270feaa1fbef2d4f634d7887c9c506e3bde140f8e7351c8944e8fd235";
+  }
+
+  [[nodiscard]] static bool IsOrnithTemplate(std::string_view raw_template);
 
   /// Formats a list of messages into a deterministic UTF-8 prompt string.
   [[nodiscard]] static std::optional<std::string> Render(
