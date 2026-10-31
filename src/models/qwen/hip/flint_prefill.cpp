@@ -536,7 +536,8 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
       if (wmma_gate_up) {
         LaunchFlintGatherQ8Act(prefill.q8_normed, prefill.slot_q8,
                                prefill.slot_tokens, prefill.expert_offsets,
-                               config.expert_count, slot_bound, hidden, stream);
+                               config.expert_count, n, slot_bound, hidden,
+                               stream);
         LaunchFlintMoeGroupedGateUpWmma(
             layer.ffn_gate_exps.data, layer.ffn_up_exps.data,
             layer.ffn_gate_exps.type, prefill.slot_q8, prefill.act_slots,

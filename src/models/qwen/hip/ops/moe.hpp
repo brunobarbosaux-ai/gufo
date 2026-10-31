@@ -179,18 +179,20 @@ void LaunchFlintMoeCombine(const float* shared_out, const float* down_out,
 // grid over (tile, weight rows) with one expert resolved per block.
 // ---------------------------------------------------------------------------
 
-/// Copies the tiled Q8_1 rows of `x_q8` (token-major, [n_tokens, hidden])
+/// Copies the tiled Q8_1 rows of `x_q8` (token-major, [src_tokens, hidden])
 /// into slot order in `slot_q8` ([slot_bound, hidden]). `slot_bound` is the
-/// host-side padded-slot upper bound.
+/// host-side padded-slot upper bound. The fp32 activation-sum sidecar is
+/// copied too (the Q4_K/Q5_K gate/up min term reads it).
 void LaunchFlintGatherQ8Act(const void* x_q8, void* slot_q8,
                             const int* slot_tokens, const int* offsets,
-                            std::size_t expert_count, std::size_t slot_bound,
-                            std::size_t hidden, hipStream_t stream = nullptr);
+                            std::size_t expert_count, std::size_t src_tokens,
+                            std::size_t slot_bound, std::size_t hidden,
+                            hipStream_t stream = nullptr);
 
 /// True when the grouped WMMA kernels cover this layer's routed types and
-/// shapes (gate/up in a no-offset WK format with gate == up, down in
-/// Q8_0/Q6_K/IQ4_XS, 128-divisible m). Layers failing this — e.g. a Q5_K
-/// (offset-format) gate/up stack — take the scalar grouped pair.
+/// shapes (gate/up in a WK format with gate == up, down in
+/// Q8_0/Q5_K/Q4_K/Q6_K/IQ4_XS, 128-divisible m; Q4_K/Q5_K gate/up decode
+/// their affine min term against the gathered activation-sum sidecar).
 [[nodiscard]] bool FlintGroupedWmmaSupported(core::GgmlType gate_up_type,
                                              core::GgmlType up_type,
                                              core::GgmlType down_type,
@@ -198,14 +200,14 @@ void LaunchFlintGatherQ8Act(const void* x_q8, void* slot_q8,
                                              std::size_t hidden) noexcept;
 
 /// True when the grouped gate/up WMMA kernel covers this layer's gate/up
-/// types and shapes (gate == up in a no-offset WK format, 128-divisible m).
+/// types and shapes (gate == up in a WK format, 128-divisible m).
 [[nodiscard]] bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
                                                    core::GgmlType up_type,
                                                    std::size_t expert_ff,
                                                    std::size_t hidden) noexcept;
 
 /// True when the grouped down WMMA kernel covers this layer's down type and
-/// shapes (Q8_0/Q6_K/IQ4_XS, 128-divisible m).
+/// shapes (Q8_0/Q5_K/Q4_K/Q6_K/IQ4_XS, 128-divisible m).
 [[nodiscard]] bool FlintGroupedDownWmmaSupported(core::GgmlType down_type,
                                                  std::size_t expert_ff,
                                                  std::size_t hidden) noexcept;
@@ -228,7 +230,8 @@ void LaunchFlintMoeGroupedGateUpWmma(const void* gate_stack,
 
 /// down_out[slot, r] = slot_weights[slot] * (down_e[r] . act[slot]) reading
 /// act from its slot-major tiled Q8_1 buffer. `type` is the down stack's
-/// weight format (Q8_0, Q6_K or IQ4_XS — see FlintGroupedWmmaSupported).
+/// weight format (Q8_0, Q5_K, Q4_K, Q6_K or IQ4_XS — see
+/// FlintGroupedWmmaSupported).
 void LaunchFlintMoeGroupedDownWmma(const void* down_stack,
                                    core::GgmlType type, const void* act_q8,
                                    float* down_out, const int* offsets,

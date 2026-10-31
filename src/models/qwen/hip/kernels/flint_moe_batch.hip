@@ -700,13 +700,16 @@ __global__ void FlintMoeCombineKernel(const float* __restrict__ shared_out,
 
 /// Copies the tiled Q8_1 rows of `x_q8` (token-major) into slot order:
 /// dst tile (slot/16, kb) row (slot%16) <- src tile (token/16, kb) row
-/// (token%16). One thread per (slot, k-block).
+/// (token%16). One thread per (slot, k-block). The fp32 activation-sum
+/// sidecar is copied alongside (same index), so a Q4_K/Q5_K gate/up can apply
+/// the affine min term against the gathered slots.
 __global__ void FlintGatherQ8ActKernel(const int* __restrict__ slot_tokens,
                                        const int* __restrict__ offsets,
                                        int expert_count,
                                        const std::int8_t* __restrict__ src,
                                        std::int8_t* __restrict__ dst,
-                                       int num_blocks) {
+                                       int num_blocks, int src_tiles,
+                                       int dst_tiles) {
   const int s = static_cast<int>(blockIdx.x);
   if (s >= offsets[expert_count]) {
     return;
@@ -728,6 +731,20 @@ __global__ void FlintGatherQ8ActKernel(const int* __restrict__ slot_tokens,
       reinterpret_cast<const int32x4_t*>(s_tile + 256 + stl * 16)[0];
   reinterpret_cast<float*>(d_tile + kQ8ActScaleOffset)[dtl] =
       reinterpret_cast<const float*>(s_tile + kQ8ActScaleOffset)[stl];
+  // Activation-sum sidecar: the fp32 sums start right after the tiled
+  // payload (`Q8ActSumSidecar`), at `tiles * num_blocks * kQ8ActTileBytes`
+  // bytes, indexed [((tile * num_blocks) + kb) * 16 + row].
+  const float* s_sums = reinterpret_cast<const float*>(
+      reinterpret_cast<const std::uint8_t*>(src) +
+      (static_cast<std::size_t>(src_tiles) * num_blocks * kQ8ActTileBytes));
+  float* d_sums = reinterpret_cast<float*>(
+      reinterpret_cast<std::uint8_t*>(dst) +
+      (static_cast<std::size_t>(dst_tiles) * num_blocks * kQ8ActTileBytes));
+  const std::size_t s_idx =
+      ((stt * num_blocks) + kb) * kQ8ActTileTokens + stl;
+  const std::size_t d_idx =
+      ((dtt * num_blocks) + kb) * kQ8ActTileTokens + dtl;
+  d_sums[d_idx] = s_sums[s_idx];
 }
 
 /// Grouped gate/up GEMM over the expert buckets on WMMA int8 tensor cores:
@@ -742,13 +759,15 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
     float* __restrict__ up_out, const int* __restrict__ offsets,
     const int* __restrict__ tile_expert, const int* __restrict__ tile_slot0,
     const int* __restrict__ tile_count, int expert_ff, int hidden,
-    std::size_t slab_bytes) {
+    int slot_tiles, std::size_t slab_bytes) {
   constexpr int BM = 128;
   constexpr int BK = 2;
   constexpr int G = kFlintGroupTiles;
   constexpr int kRowTiles = BM / 16;
   constexpr bool PerHalfScale =
       WType == core::GgmlType::kQ6_K || WType == core::GgmlType::kQ3_K;
+  constexpr bool HasOffset =
+      WType == core::GgmlType::kQ4_K || WType == core::GgmlType::kQ5_K;
   constexpr int kScaleHalves = PerHalfScale ? 2 : 1;
 
   const int t = static_cast<int>(blockIdx.x);
@@ -796,6 +815,9 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
   __shared__ float s_dwu[BK][kScaleHalves][kRowTiles][16];
   __shared__ int32x4_t s_b[BK][G][32];
   __shared__ float s_dx[BK][G][16];
+  __shared__ float s_offg[HasOffset ? BK : 1][kRowTiles][16];
+  __shared__ float s_offu[HasOffset ? BK : 1][kRowTiles][16];
+  __shared__ float s_sx[HasOffset ? BK : 1][G][16];
 
   // One (row, kb) weight unit per thread: BM * BK == 256 threads.
   const int rr = tid / BK;
@@ -824,9 +846,10 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
   }
 
   int32x4_t r_qg0, r_qg1, r_qu0, r_qu1;
-  float r_dwg0, r_dwg1, r_dwu0, r_dwu1;
+  float r_dwg0, r_dwg1, r_dwu0, r_dwu1, r_offg, r_offu;
   int32x4_t r_b[G][BK];
   float r_dx[G][BK];
+  float r_sx[G][BK];
 
   const auto fetch_stage = [&](int kb0) {
     const int kb = kb0 + kk;
@@ -837,12 +860,14 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
     __builtin_memcpy(&r_qg1, hi.q, 16);
     r_dwg0 = lo.scale;
     r_dwg1 = hi.scale;
+    r_offg = lo.offset;
     DecodeQuantSub16(WType, uline, static_cast<std::size_t>(kb) * 2, lo);
     DecodeQuantSub16(WType, uline, static_cast<std::size_t>(kb) * 2 + 1, hi);
     __builtin_memcpy(&r_qu0, lo.q, 16);
     __builtin_memcpy(&r_qu1, hi.q, 16);
     r_dwu0 = lo.scale;
     r_dwu1 = hi.scale;
+    r_offu = lo.offset;
     if (wave_id == 0) {
 #pragma unroll
       for (int i = 0; i < BK; ++i) {
@@ -857,6 +882,18 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
           r_b[j][i] = reinterpret_cast<const int32x4_t*>(tile)[lane_id];
           r_dx[j][i] = reinterpret_cast<const float*>(
               tile + kQ8ActScaleOffset)[lane_id & 15];
+          if constexpr (HasOffset) {
+            // The gathered sum sidecar sits behind the tiled payload.
+            const float* sums = reinterpret_cast<const float*>(
+                reinterpret_cast<const std::uint8_t*>(slot_q8) +
+                (static_cast<std::size_t>(slot_tiles) * num_blocks *
+                 kQ8ActTileBytes));
+            r_sx[j][i] =
+                sums[(((slot0 >> 4) + static_cast<std::size_t>(j)) *
+                           num_blocks + kb0 + i) *
+                          kQ8ActTileTokens +
+                      (lane_id & 15)];
+          }
         }
       }
     }
@@ -869,6 +906,10 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
     s_u[kk][rr / 16][16 + rl] = r_qu1;
     s_dwg[kk][0][rr / 16][scale_slot] = r_dwg0;
     s_dwu[kk][0][rr / 16][scale_slot] = r_dwu0;
+    if constexpr (HasOffset) {
+      s_offg[kk][rr / 16][scale_slot] = r_offg;
+      s_offu[kk][rr / 16][scale_slot] = r_offu;
+    }
     if constexpr (PerHalfScale) {
       s_dwg[kk][1][rr / 16][scale_slot] = r_dwg1;
       s_dwu[kk][1][rr / 16][scale_slot] = r_dwu1;
@@ -884,6 +925,9 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
           s_b[i][j][lane_id] = r_b[j][i];
           if (lane_id < 16) {
             s_dx[i][j][lane_id] = r_dx[j][i];
+            if constexpr (HasOffset) {
+              s_sx[i][j][lane_id] = r_sx[j][i];
+            }
           }
         }
       }
@@ -907,6 +951,7 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
       const int32x4_t au1 = s_u[kb][rs][16 + sub_lane];
       float dwg0[8], dwu0[8], dwg1[PerHalfScale ? 8 : 1],
           dwu1[PerHalfScale ? 8 : 1];
+      float offg[HasOffset ? 8 : 1], offu[HasOffset ? 8 : 1];
       const float4 g_lo =
           *reinterpret_cast<const float4*>(&s_dwg[kb][0][rs][half_id * 8]);
       const float4 g_up =
@@ -919,6 +964,20 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
       dwg0[4] = g_up.x; dwg0[5] = g_up.y; dwg0[6] = g_up.z; dwg0[7] = g_up.w;
       dwu0[0] = u_lo.x; dwu0[1] = u_lo.y; dwu0[2] = u_lo.z; dwu0[3] = u_lo.w;
       dwu0[4] = u_up.x; dwu0[5] = u_up.y; dwu0[6] = u_up.z; dwu0[7] = u_up.w;
+      if constexpr (HasOffset) {
+        const float4 og_lo =
+            *reinterpret_cast<const float4*>(&s_offg[kb][rs][half_id * 8]);
+        const float4 og_up = *reinterpret_cast<const float4*>(
+            &s_offg[kb][rs][(half_id * 8) + 4]);
+        const float4 ou_lo =
+            *reinterpret_cast<const float4*>(&s_offu[kb][rs][half_id * 8]);
+        const float4 ou_up = *reinterpret_cast<const float4*>(
+            &s_offu[kb][rs][(half_id * 8) + 4]);
+        offg[0] = og_lo.x; offg[1] = og_lo.y; offg[2] = og_lo.z; offg[3] = og_lo.w;
+        offg[4] = og_up.x; offg[5] = og_up.y; offg[6] = og_up.z; offg[7] = og_up.w;
+        offu[0] = ou_lo.x; offu[1] = ou_lo.y; offu[2] = ou_lo.z; offu[3] = ou_lo.w;
+        offu[4] = ou_up.x; offu[5] = ou_up.y; offu[6] = ou_up.z; offu[7] = ou_up.w;
+      }
       if constexpr (PerHalfScale) {
         const float4 h_glo =
             *reinterpret_cast<const float4*>(&s_dwg[kb][1][rs][half_id * 8]);
@@ -969,6 +1028,14 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
             acc_g[j][l] += (dwg0[l] * dx) * static_cast<float>(cg[l]);
             acc_u[j][l] += (dwu0[l] * dx) * static_cast<float>(cu[l]);
           }
+          if constexpr (HasOffset) {
+            const float sx = s_sx[kb][j][sub_lane];
+#pragma unroll
+            for (int l = 0; l < 8; ++l) {
+              acc_g[j][l] -= offg[l] * sx;
+              acc_u[j][l] -= offu[l] * sx;
+            }
+          }
         }
       }
       __builtin_amdgcn_sched_barrier(0);
@@ -1010,8 +1077,8 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
 
 /// Grouped down projection over the expert stacks on WMMA int8 tensor cores:
 /// down_out[slot, r] = slot_weight * (down_e[r] . act[slot]). Templated on the
-/// down weight format: Q8_0 (the UD-Q6_K_XL stacks), Q6_K (per-16 scales) and
-/// IQ4_XS (per-32 scales, the bartowski int4 artifact) all decode through
+/// down weight format: Q8_0 (the UD-Q6_K_XL stacks), Q5_K/Q4_K (affine min
+/// term), Q6_K (per-16 scales) and IQ4_XS (per-32 scales) all decode through
 /// DecodeQuantSub16; Q8_0's decode is the same 32-byte block read the original
 /// kernel performed, so its outputs stay bit-identical. The epilogue applies
 /// the slot's router weight.
@@ -1022,13 +1089,15 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
     const float* __restrict__ slot_weights,
     const int* __restrict__ tile_expert, const int* __restrict__ tile_slot0,
     const int* __restrict__ tile_count, int expert_ff, int hidden,
-    std::size_t slab_bytes) {
+    int slot_tiles, std::size_t slab_bytes) {
   constexpr int BM = 128;
   constexpr int BK = 2;
   constexpr int G = kFlintGroupTiles;
   constexpr int kRowTiles = BM / 16;
   constexpr bool PerHalfScale =
       WType == core::GgmlType::kQ6_K || WType == core::GgmlType::kQ3_K;
+  constexpr bool HasOffset =
+      WType == core::GgmlType::kQ4_K || WType == core::GgmlType::kQ5_K;
   constexpr int kScaleHalves = PerHalfScale ? 2 : 1;
 
   const int t = static_cast<int>(blockIdx.x);
@@ -1072,6 +1141,8 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
   __shared__ float s_dw[BK][kScaleHalves][kRowTiles][16];
   __shared__ int32x4_t s_b[BK][G][32];
   __shared__ float s_dx[BK][G][16];
+  __shared__ float s_off[HasOffset ? BK : 1][kRowTiles][16];
+  __shared__ float s_sx[HasOffset ? BK : 1][G][16];
 
   const int rr = tid / BK;
   const int kk = tid % BK;
@@ -1094,9 +1165,10 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
   }
 
   int32x4_t r_q0, r_q1;
-  float r_dw0, r_dw1;
+  float r_dw0, r_dw1, r_off;
   int32x4_t r_b[G][BK];
   float r_dx[G][BK];
+  float r_sx[G][BK];
 
   const auto fetch_stage = [&](int kb0) {
     const int kb = kb0 + kk;
@@ -1107,6 +1179,7 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
     __builtin_memcpy(&r_q1, hi.q, 16);
     r_dw0 = lo.scale;
     r_dw1 = hi.scale;
+    r_off = lo.offset;
     if (wave_id == 0) {
 #pragma unroll
       for (int i = 0; i < BK; ++i) {
@@ -1121,6 +1194,17 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
           r_b[j][i] = reinterpret_cast<const int32x4_t*>(tile)[lane_id];
           r_dx[j][i] = reinterpret_cast<const float*>(
               tile + kQ8ActScaleOffset)[lane_id & 15];
+          if constexpr (HasOffset) {
+            const float* sums = reinterpret_cast<const float*>(
+                reinterpret_cast<const std::uint8_t*>(act_q8) +
+                (static_cast<std::size_t>(slot_tiles) * num_blocks *
+                 kQ8ActTileBytes));
+            r_sx[j][i] =
+                sums[(((slot0 >> 4) + static_cast<std::size_t>(j)) *
+                           num_blocks + kb0 + i) *
+                          kQ8ActTileTokens +
+                      (lane_id & 15)];
+          }
         }
       }
     }
@@ -1130,6 +1214,9 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
     s_a[kk][rr / 16][rl] = r_q0;
     s_a[kk][rr / 16][16 + rl] = r_q1;
     s_dw[kk][0][rr / 16][scale_slot] = r_dw0;
+    if constexpr (HasOffset) {
+      s_off[kk][rr / 16][scale_slot] = r_off;
+    }
     if constexpr (PerHalfScale) {
       s_dw[kk][1][rr / 16][scale_slot] = r_dw1;
     }
@@ -1144,6 +1231,9 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
           s_b[i][j][lane_id] = r_b[j][i];
           if (lane_id < 16) {
             s_dx[i][j][lane_id] = r_dx[j][i];
+            if constexpr (HasOffset) {
+              s_sx[i][j][lane_id] = r_sx[j][i];
+            }
           }
         }
       }
@@ -1164,12 +1254,21 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
       const int32x4_t a0 = s_a[kb][rs][sub_lane];
       const int32x4_t a1 = s_a[kb][rs][16 + sub_lane];
       float dw0[8], dw1[PerHalfScale ? 8 : 1];
+      float off[HasOffset ? 8 : 1];
       const float4 lo =
           *reinterpret_cast<const float4*>(&s_dw[kb][0][rs][half_id * 8]);
       const float4 up =
           *reinterpret_cast<const float4*>(&s_dw[kb][0][rs][(half_id * 8) + 4]);
       dw0[0] = lo.x; dw0[1] = lo.y; dw0[2] = lo.z; dw0[3] = lo.w;
       dw0[4] = up.x; dw0[5] = up.y; dw0[6] = up.z; dw0[7] = up.w;
+      if constexpr (HasOffset) {
+        const float4 o_lo =
+            *reinterpret_cast<const float4*>(&s_off[kb][rs][half_id * 8]);
+        const float4 o_up = *reinterpret_cast<const float4*>(
+            &s_off[kb][rs][(half_id * 8) + 4]);
+        off[0] = o_lo.x; off[1] = o_lo.y; off[2] = o_lo.z; off[3] = o_lo.w;
+        off[4] = o_up.x; off[5] = o_up.y; off[6] = o_up.z; off[7] = o_up.w;
+      }
       if constexpr (PerHalfScale) {
         const float4 h_lo =
             *reinterpret_cast<const float4*>(&s_dw[kb][1][rs][half_id * 8]);
@@ -1203,6 +1302,13 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
 #pragma unroll
           for (int l = 0; l < 8; ++l) {
             acc[j][l] += (dw0[l] * dx) * static_cast<float>(c[l]);
+          }
+          if constexpr (HasOffset) {
+            const float sx = s_sx[kb][j][sub_lane];
+#pragma unroll
+            for (int l = 0; l < 8; ++l) {
+              acc[j][l] -= off[l] * sx;
+            }
           }
         }
       }
@@ -1399,28 +1505,37 @@ void LaunchFlintMoeCombine(const float* shared_out, const float* down_out,
 
 void LaunchFlintGatherQ8Act(const void* x_q8, void* slot_q8,
                             const int* slot_tokens, const int* offsets,
-                            std::size_t expert_count, std::size_t slot_bound,
-                            std::size_t hidden, hipStream_t stream) {
+                            std::size_t expert_count, std::size_t src_tokens,
+                            std::size_t slot_bound, std::size_t hidden,
+                            hipStream_t stream) {
   if (slot_bound == 0 || hidden == 0) {
     return;
   }
+  const int src_tiles = static_cast<int>((src_tokens + kFlintSlotTile - 1) /
+                                         kFlintSlotTile);
+  const int dst_tiles = static_cast<int>((slot_bound + kFlintSlotTile - 1) /
+                                         kFlintSlotTile);
   FlintGatherQ8ActKernel<<<static_cast<unsigned int>(slot_bound),
                            static_cast<unsigned int>(hidden / 32), 0, stream>>>(
       slot_tokens, offsets, static_cast<int>(expert_count),
       static_cast<const std::int8_t*>(x_q8),
-      static_cast<std::int8_t*>(slot_q8), static_cast<int>(hidden / 32));
+      static_cast<std::int8_t*>(slot_q8), static_cast<int>(hidden / 32),
+      src_tiles, dst_tiles);
 }
 
 bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
                                      core::GgmlType up_type,
                                      std::size_t expert_ff,
                                      std::size_t hidden) noexcept {
-  // The grouped gate/up kernel mirrors WKQuantA8's no-offset formats; the
-  // fused kernel decodes gate and up rows with the SAME type, so a layer with
-  // gate != up (bartowski IQ4_XS blk.2) must fall back to the scalar pair.
+  // The grouped gate/up kernel mirrors WKQuantA8's formats, including the
+  // Q4_K/Q5_K affine (min-term) types; the fused kernel decodes gate and up
+  // rows with the SAME type, so a layer with gate != up (bartowski IQ4_XS
+  // blk.2) must fall back to the scalar pair.
   const bool gate_up_ok =
       gate_up_type == up_type &&
       (gate_up_type == core::GgmlType::kQ8_0 ||
+       gate_up_type == core::GgmlType::kQ5_K ||
+       gate_up_type == core::GgmlType::kQ4_K ||
        gate_up_type == core::GgmlType::kQ6_K ||
        gate_up_type == core::GgmlType::kQ3_K ||
        gate_up_type == core::GgmlType::kIQ4_NL ||
@@ -1433,8 +1548,10 @@ bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
 bool FlintGroupedDownWmmaSupported(core::GgmlType down_type,
                                    std::size_t expert_ff,
                                    std::size_t hidden) noexcept {
-  // The down kernel covers Q8_0 / Q6_K / IQ4_XS stacks.
+  // The down kernel covers Q8_0 / Q5_K / Q4_K / Q6_K / IQ4_XS stacks.
   const bool down_ok = down_type == core::GgmlType::kQ8_0 ||
+                       down_type == core::GgmlType::kQ5_K ||
+                       down_type == core::GgmlType::kQ4_K ||
                        down_type == core::GgmlType::kQ6_K ||
                        down_type == core::GgmlType::kIQ4_XS;
   return down_ok && expert_ff % 128 == 0 && hidden % 128 == 0 &&
@@ -1473,11 +1590,17 @@ void LaunchFlintMoeGroupedGateUpWmma(const void* gate_stack,
     FlintMoeGroupedGateUpWmmaKernel<kType><<<grid, 256, 0, stream>>>(
         gate_stack, up_stack, slot_q8, gate_out, up_out, offsets, tile_expert,
         tile_slot0, tile_count, static_cast<int>(expert_ff),
-        static_cast<int>(hidden), slab_bytes);
+        static_cast<int>(hidden), static_cast<int>(tile_bound), slab_bytes);
   };
   switch (type) {
     case core::GgmlType::kQ8_0:
       launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ8_0>{});
+      break;
+    case core::GgmlType::kQ5_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ5_K>{});
+      break;
+    case core::GgmlType::kQ4_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ4_K>{});
       break;
     case core::GgmlType::kQ6_K:
       launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ6_K>{});
@@ -1525,11 +1648,17 @@ void LaunchFlintMoeGroupedDownWmma(const void* down_stack,
     FlintMoeGroupedDownWmmaKernel<kType><<<grid, 256, 0, stream>>>(
         down_stack, act_q8, down_out, offsets, slot_weights, tile_expert,
         tile_slot0, tile_count, static_cast<int>(expert_ff),
-        static_cast<int>(hidden), slab_bytes);
+        static_cast<int>(hidden), static_cast<int>(tile_bound), slab_bytes);
   };
   switch (type) {
     case core::GgmlType::kQ8_0:
       launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ8_0>{});
+      break;
+    case core::GgmlType::kQ5_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ5_K>{});
+      break;
+    case core::GgmlType::kQ4_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ4_K>{});
       break;
     case core::GgmlType::kQ6_K:
       launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ6_K>{});
