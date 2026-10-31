@@ -762,12 +762,15 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
     int slot_tiles, std::size_t slab_bytes) {
   constexpr int BM = 128;
   constexpr int BK = 2;
-  constexpr int G = kFlintGroupTiles;
   constexpr int kRowTiles = BM / 16;
   constexpr bool PerHalfScale =
       WType == core::GgmlType::kQ6_K || WType == core::GgmlType::kQ3_K;
   constexpr bool HasOffset =
       WType == core::GgmlType::kQ4_K || WType == core::GgmlType::kQ5_K;
+  // The affine instantiations hold the per-row min term on top of the 32
+  // accumulators and spill at G=2; one G-tile (16 accumulator floats) clears
+  // the spill at a small weight-reread cost.
+  constexpr int G = HasOffset ? 1 : kFlintGroupTiles;
   constexpr int kScaleHalves = PerHalfScale ? 2 : 1;
 
   const int t = static_cast<int>(blockIdx.x);
@@ -951,7 +954,6 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
       const int32x4_t au1 = s_u[kb][rs][16 + sub_lane];
       float dwg0[8], dwu0[8], dwg1[PerHalfScale ? 8 : 1],
           dwu1[PerHalfScale ? 8 : 1];
-      float offg[HasOffset ? 8 : 1], offu[HasOffset ? 8 : 1];
       const float4 g_lo =
           *reinterpret_cast<const float4*>(&s_dwg[kb][0][rs][half_id * 8]);
       const float4 g_up =
@@ -964,20 +966,6 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
       dwg0[4] = g_up.x; dwg0[5] = g_up.y; dwg0[6] = g_up.z; dwg0[7] = g_up.w;
       dwu0[0] = u_lo.x; dwu0[1] = u_lo.y; dwu0[2] = u_lo.z; dwu0[3] = u_lo.w;
       dwu0[4] = u_up.x; dwu0[5] = u_up.y; dwu0[6] = u_up.z; dwu0[7] = u_up.w;
-      if constexpr (HasOffset) {
-        const float4 og_lo =
-            *reinterpret_cast<const float4*>(&s_offg[kb][rs][half_id * 8]);
-        const float4 og_up = *reinterpret_cast<const float4*>(
-            &s_offg[kb][rs][(half_id * 8) + 4]);
-        const float4 ou_lo =
-            *reinterpret_cast<const float4*>(&s_offu[kb][rs][half_id * 8]);
-        const float4 ou_up = *reinterpret_cast<const float4*>(
-            &s_offu[kb][rs][(half_id * 8) + 4]);
-        offg[0] = og_lo.x; offg[1] = og_lo.y; offg[2] = og_lo.z; offg[3] = og_lo.w;
-        offg[4] = og_up.x; offg[5] = og_up.y; offg[6] = og_up.z; offg[7] = og_up.w;
-        offu[0] = ou_lo.x; offu[1] = ou_lo.y; offu[2] = ou_lo.z; offu[3] = ou_lo.w;
-        offu[4] = ou_up.x; offu[5] = ou_up.y; offu[6] = ou_up.z; offu[7] = ou_up.w;
-      }
       if constexpr (PerHalfScale) {
         const float4 h_glo =
             *reinterpret_cast<const float4*>(&s_dwg[kb][1][rs][half_id * 8]);
@@ -1029,11 +1017,14 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
             acc_u[j][l] += (dwu0[l] * dx) * static_cast<float>(cu[l]);
           }
           if constexpr (HasOffset) {
+            // Per-32-block min term (Q4_K/Q5_K): acc -= off*sx. G=1 for the
+            // affine types keeps these extra registers within the 256-VGPR
+            // budget (G=2 spilled: 52 B scratch, 21 spilled VGPRs).
             const float sx = s_sx[kb][j][sub_lane];
 #pragma unroll
             for (int l = 0; l < 8; ++l) {
-              acc_g[j][l] -= offg[l] * sx;
-              acc_u[j][l] -= offu[l] * sx;
+              acc_g[j][l] -= s_offg[kb][rs][(half_id * 8) + l] * sx;
+              acc_u[j][l] -= s_offu[kb][rs][(half_id * 8) + l] * sx;
             }
           }
         }
@@ -1304,6 +1295,7 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
             acc[j][l] += (dw0[l] * dx) * static_cast<float>(c[l]);
           }
           if constexpr (HasOffset) {
+            // Per-32-block min term (Q4_K/Q5_K): acc -= off*sx.
             const float sx = s_sx[kb][j][sub_lane];
 #pragma unroll
             for (int l = 0; l < 8; ++l) {
