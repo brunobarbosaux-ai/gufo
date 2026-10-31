@@ -24,6 +24,7 @@ Quality: [QUALITY.md](QUALITY.md). Rejected alternatives:
 | --- | --- | --- |
 | IQ4_XS | `RecursiveSI_flint-IQ4_XS.gguf` (bartowski) | **served default** — selected by the GGUF header audit (ceilings doc §7) |
 | UD-Q6_K_XL | `flint-UD-Q6_K_XL.gguf` | gate-calibration artifact; mixed stack (gate/up Q6_K, down Q8_0, shared Q8_0) |
+| UD-Q4_K_XL | `flint-UD-Q4_K_XL.gguf` | Phase 7 closeout artifact (mixed Q5_K/IQ4_XS/Q4_K/IQ3_S/Q8_0 stack, ~4.5 bpw class); all types on the direct HIP path |
 
 Weights are not redistributable from this repo; download separately.
 
@@ -41,6 +42,12 @@ gufo serve llm -m <flint>.gguf -p 8006 -c 32768 --served-model-name t-flint-40b
   (`GUFO_FLINT_KV_F16=1` opts into the f16 twin planes — decode-negative,
   see BENCHMARKS.md).
 - Snapshots, forks and disk persistence are supported (Phase 5).
+- Speculative decoding is opt-in: `--speculative lookup` (prompt-lookup) and
+  `--speculative dflash2 --dflash-model <draft>.gguf` (DFlash2, with
+  `--draft-policy fixed|adaptive` and `-d`/`--draft-tokens`). DFlash2 is a
+  **net loss on long-context prose** (0.58–0.93× from 2k to 131k) and should be
+  off for long-context work; it helps short, echo-heavy or code prompts. See
+  [BENCHMARKS.md](BENCHMARKS.md).
 
 ## Test targets (F-K1 mapping)
 

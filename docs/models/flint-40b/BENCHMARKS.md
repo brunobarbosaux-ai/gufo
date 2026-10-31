@@ -98,6 +98,147 @@ Flash attention made attention cost linear (143→39 ms @512, 450→85 ms
 | f16 KV cache (opt-in, `GUFO_FLINT_KV_F16=1`) | `4c17326d` | machinery + gates green, but A/B **negative for decode** (doc −10%, long −15%): decode is not KV-byte-bound. Stays opt-in; valid for per-session KV-arena halving |
 | Flash-decode variants | — | all five rejected (recorded); fixed-LDS ladder remains for spans ≤4096 |
 
+## Speculative decoding — DFlash2 (7.7 follow-up)
+
+2026-10-29, `feat/flint-p7` `a21b3597` (release), iGPU DPM `high`. Target
+`flint-UD-Q6_K_XL.gguf`, draft `Flint-DFlash2-*.gguf`. Battery = 5 prompts at
+temp 1.0; depth curve = greedy (T=0), cold prefill, `-c 163840`, 3 runs. `-d`
+is `--draft-tokens` (a cap under the adaptive policy).
+
+**Draft quant** (battery, `-d 7`, adaptive, 3 runs):
+
+| Draft | Size | Decode t/s | Acceptance |
+| --- | ---: | ---: | ---: |
+| plain | — | 53.7 | — |
+| Q8_0 | 433 MB | 55.8 | 0.524 |
+| Q6_K | 336 MB | 56.7 | 0.525 |
+| Q5_K_M | 286 MB | **failed to load** | — |
+| Q4_K_M | 240 MB | 55.5 | 0.514 |
+
+The three that load are within run noise (55.5–56.7; the within-quant spread
+exceeds the between-quant spread). **The draft quant is not the lever.** Q5_K_M
+is a **loader gap**, not a perf result: `dflash_weights.cpp`
+`IsSupportedMatrixType` accepts F32/BF16/Q8_0/Q4_K/Q6_K but **not Q5_K**, and
+the Q5_K_M export stores its `selector_*` tensors as Q5_K.
+
+**Draft length** (Q6_K, battery, adaptive, 3 runs):
+
+| `-d` | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| decode t/s | 42.8 | 53.2 | 55.7 | **59.8** | 56.2 | 57.4 | 58.0 |
+| acceptance | 0.758 | 0.685 | 0.599 | 0.569 | 0.518 | 0.529 | 0.523 |
+
+`-d 4` is the peak (1.11× over plain); the default `-d 7` is ~3% behind. `-d 1`
+is pathological (0.80× — one draft token cannot amortise the verify round). The
+d4-vs-d7 gap is within the run spread, so treat "4 is best" as suggestive.
+
+**Depth curve** (Q6_K, greedy, cold prefill, 3 runs):
+
+| Depth | plain prefill | plain decode | d4 prefill | d4 decode | d4/plain |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 2k | 1805.2 | 48.62 | 1691.7 | 45.07 | 0.93× |
+| 8k | 1678.5 | 41.97 | 1607.9 | 36.87 | 0.88× |
+| 32k | 1271.2 | 28.76 | 1230.8 | 24.48 | 0.85× |
+| 64k | 925.0 | 19.95 | 917.2 | 14.35 | 0.72× |
+| 131k | 607.5 | 12.45 | 606.4 | 7.25 | 0.58× |
+
+**DFlash2 is a net loss at every depth on long prose, and the loss grows with
+depth.** Prefill is unchanged (the draft is free at prefill). Acceptance is
+roughly flat (~46–54%), so the loss is the **verify cost growing with depth**,
+not acceptance collapse. The plain numbers match the post-Phase-7 record
+(2k 48.6 vs 51.1, 8k 42.0 vs 43.4, 32k 28.8 vs 28.9), so the Phase 7 attention
+work survived the strycast merge.
+
+**Policy** (focused test, 8k and 16k, 3 runs):
+
+| Arm | 8k | 16k |
+| --- | ---: | ---: |
+| plain | 41.97 | — |
+| adaptive `-d 4` | 36.25 | 28.76 |
+| fixed `-d 4` | 36.80 | 28.27 |
+| **fixed `-d 3`** | **38.95** | **29.24** |
+
+The policy **does** matter: `fixed -d 3` beats `adaptive -d 4` by 7.4% at 8k and
+1.7% at 16k. The adaptive controller picks ~2.96 at 8k (from
+`draft_proposed`/`draft_rounds`) yet is 7% slower than forcing 3 — its cost model
+(`kMoeRelativeCost` / `kMoeContextCost`) is calibrated on the **Qwen3.6-35B MoE**,
+not Flint, so it is miscalibrated for this target. Recalibrating it for Flint is
+a follow-up. Even so, DFlash2 still loses to plain at 8k (38.95 vs 41.97).
+
+**Verdict:** DFlash2 is opt-in and **not recommended for long-context prose** —
+it should be off for long-context work. The adaptive controller does not save it.
+
+## UD-Q4_K_XL — Phase 7 closeout (2026-10-30)
+
+Single sitting on `flint-UD-Q4_K_XL.gguf` (25,054,688,704 bytes); nothing was
+re-measured on IQ4_XS or UD-Q6_K_XL in this sitting. Release build at HEAD
+`2bb82487` (no source changes), ROCm 7.2.1, kernel 7.0.0-42-generic, iGPU DPM
+high, firmware mode performance (asserted), sclk 2899–2900 MHz, Tctl 83–92 °C
+once warm, 99–121 W (sustained regime). The same file was served by both
+engines; llama.cpp is b11804 ROCm with `--ctx-size 65536 --parallel 1
+--batch-size 4096 --ubatch-size 2048 -ngl 999 --flash-attn on`.
+
+F-J4 serve cells (`-c 32768`, T = 0, means of 3 after one discarded 1× long
+warm-up):
+
+| Cell | Prompt tok | Prefill t/s | Decode t/s |
+| --- | ---: | ---: | ---: |
+| msg | 184 | 422.8 | 56.5 |
+| doc | 6652 | 951.6 | 49.5 |
+| long | 23586 | 855.7 | 34.9 |
+
+Marginal prefill: ~1159.3 t/s. Decode clears the revised 38/20/10 t/s floors on
+all three cells. This is a record, not a gate.
+
+7-depth curve, Gufo vs llama.cpp (cold prefill, 256 gen tokens, means of 3,
+`-c 65536`, `--no-cache-prompt`, one discarded 2k warm-up):
+
+| Prompt tok | Gufo prefill | llama prefill | Gufo/llama prefill | Gufo decode | llama decode | Gufo/llama decode |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 514 | 728.6 | 1416.1 | 51.5% | 54.66 | 54.48 | 100.3% |
+| 2041 | 1009.9 | 1821.2 | 55.5% | 54.01 | 51.92 | 104.0% |
+| 4083 | 998.8 | 1798.1 | 55.6% | 49.76 | 50.83 | 97.9% |
+| 8183 | 968.5 | 1742.5 | 55.6% | 45.69 | 49.39 | 92.5% |
+| 16366 | 911.7 | 1623.5 | 56.2% | 39.26 | 46.93 | 83.7% |
+| 32748 | 786.4 | 1411.5 | 55.7% | 30.52 | 42.65 | 71.6% |
+| 65265 | 644.1 | 1110.3 | 58.0% | 20.80 | 36.18 | 57.5% |
+
+- Decode tracks llama.cpp to ~4k (100.3% / 104.0% / 97.9%), then falls behind
+  with depth: 92.5% at 8k, 71.6% at 32k, 57.5% at 65k.
+- **Prefill is 51–58% of llama.cpp at every depth, nearly flat with depth — this
+  is Q4_K_XL-specific.** On UD-Q6_K_XL prefill is at parity with llama.cpp (see
+  the UD-Q6_K_XL closeout below); the open Q6 gap is the decode slope at depth,
+  not prefill.
+- The Phase 7 gains (chunk 2048, grouped-WMMA G=2 tiles) were measured on Q6
+  only; they were not checked against this mixed Q5_K / IQ4_XS / Q4_K / IQ3_S
+  routed stack.
+
+## UD-Q6_K_XL closeout (2026-10-30)
+
+Same sitting as the UD-Q4_K_XL closeout above and as llama.cpp b11804; HEAD
+`2bb82487`, release build, ROCm 7.2.1, iGPU DPM high. Cold prefill, 256 gen
+tokens, means of 3, `-c 65536`, `--no-cache-prompt`, one discarded 2k warm-up.
+llama.cpp b11804 ROCm with `--ctx-size 65536 --parallel 1 --batch-size 4096
+--ubatch-size 2048 -ngl 999 --flash-attn on`.
+
+| Prompt tok | Gufo prefill | llama prefill | Gufo decode | llama decode | decode ms/token (Gufo / llama) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 514 | 1171.9 | 1264.9 | 52.14 | 50.29 | 19.2 / 19.9 |
+| 2041 | 1772.1 | 1715.5 | 51.38 | 48.41 | 19.5 / 20.7 |
+| 4083 | 1729.0 | 1703.7 | 47.50 | 47.38 | 21.1 / 21.1 |
+| 8183 | 1640.3 | 1657.0 | 43.44 | 46.21 | 23.0 / 21.6 |
+| 16366 | 1495.4 | 1552.1 | 37.18 | 44.02 | 26.9 / 22.7 |
+| 32748 | 1238.7 | 1361.4 | 28.76 | 40.26 | 34.8 / 24.8 |
+| 65265 | 909.8 | 1073.0 | 19.58 | 34.48 | 51.1 / 29.0 |
+
+F-J4 (`-c 32768`, prefill/decode t/s): msg 606.9 / 54.0 · doc 1641.8 / 47.6 ·
+long 1386.6 / 34.0.
+
+Prefill is at parity with llama.cpp from 2k to 8k (Gufo ahead at 2k: 1772 vs
+1715) and drifts to 85% at 65k. Decode is at parity to ~4k, then falls behind
+with depth (71% at 32k, 57% at 65k) — the open Q6 gap is the decode slope, not
+prefill. Raw: `Kazoku-system-prompts/infra/strix-halo/flint-phase7-plan.md` §8.7.
+
 ## Correctness gates
 
 All gates run against the same artifact (oracle = llama.cpp b11804 on the

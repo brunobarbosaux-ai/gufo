@@ -22,6 +22,22 @@ do not establish upstream or original-checkpoint parity.
 | Tool calls | 13-check live agent loop | 13/13 | 4.2, `83a9982c` |
 | Reasoning stream | Think markers split across SSE chunks | No reasoning leakage; accumulated channels match | `TestFlintReasoningStreaming`, 4.3 |
 
+### UD-Q4_K_XL gate re-record (2026-10-30)
+
+`flint-UD-Q4_K_XL.gguf`, release/gpu-test builds at HEAD `2bb82487` (no source
+changes), `GUFO_FLINT_GGUF` pointed at the artifact.
+
+- **G3 smoke** (`qwen_flint_real_smoke_test`): pass. The test prints no
+  cos/dlogp lines, so no values are recorded.
+- **G8 concurrency** (`serve_gates.py g8 --engine serve --sessions 8 --gate`,
+  `-c 32768`): pass, byte-identical greedy output for 1..8 sessions.
+- **`ctest -R flint`**: 9/10. `qwen_flint_weights_test` fails on the assertion
+  "gate_exps type in the accepted set": the test hardcodes an artifact-keyed
+  accepted set that does not include Q4_K (3 layers) or IQ3_S (1 layer), both
+  present in this artifact. The test was not modified; the loader accepts the
+  artifact (G3 passes, serve loads and decodes).
+- **G4 / G6 / G7 / GX**: not run (no source changes).
+
 ## Known limits
 
 - **Thinking-always.** Flint ignores `enable_thinking: false`. Cache and
@@ -60,6 +76,11 @@ do not establish upstream or original-checkpoint parity.
   gate.
 - **f16 KV** is opt-in. Its gates hold within the documented envelope
   (cos ≥ 0.995, token sequence holds), but it is not the default.
+- **Q5_K_M DFlash2 draft unsupported.** `dflash_weights.cpp`
+  `IsSupportedMatrixType` accepts F32/BF16/Q8_0/Q4_K/Q6_K but not Q5_K; the
+  Q5_K_M draft export stores its `selector_*` tensors as Q5_K and is rejected at
+  load. Q8_0/Q6_K/Q4_K_M load and are within run noise of each other (see
+  BENCHMARKS.md).
 - **Weights not redistributable.** Gates are reproducible only with the
   artifacts in hand; both artifact hashes are verified locally (see
   reproducibility below).

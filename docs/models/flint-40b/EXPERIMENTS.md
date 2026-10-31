@@ -23,6 +23,10 @@ changes are in [BENCHMARKS.md](BENCHMARKS.md) (kernel-change history).
 | Ring row modulus: divide vs mask (F-I2/F-J4, `4e7dfc25`) | Adopted: ring rows rounded up to a power of two, wrap with `position & (rows-1)` | The 1537-row ring put a runtime modulo in every key access of the 35 windowed-layer loops: decode 37.3/19.1/9.8 vs 38.3/20.0/10.4 pre-ring. Rounding to 2048 rows and masking restored 38.7/20.6/10.9 (Phase-3 record) and lifted prefill (doc 1653→1717, long 1345→1394 t/s). Costs +73 MiB fp32 windowed planes at 32k. |
 | Tile shapes at head_dim 128 (2.3) | Retired; current 16×16×16 tiles kept | Audit not executed because prefill reached the stretch floor (doc 1450 vs 1500 target, llama.cpp parity). Revisit only if prefill regresses. |
 | Decode floors 60/55/42 t/s (§9) | Revised to 38/20/10 t/s (user decision, 2026-10-25) | Measured sustained: 38.8 / 20.6 / 10.9. Byte-centric levers were measured out (f16 KV negative, decode quant-invariant). |
+| DFlash2 draft quant (7.7 follow-up) | Not the lever; Q6_K kept | Battery (`-d 7`, adaptive, 3 runs): Q8_0 55.8 / Q6_K 56.7 / Q4_K_M 55.5 t/s — within run noise. Q5_K_M failed to load: `IsSupportedMatrixType` lacks `kQ5_K` (loader gap, not perf). |
+| DFlash2 draft length (7.7 follow-up) | `-d 4` best cap; `-d 1` rejected | Battery: `-d 4` 59.8 t/s (1.11× plain), `-d 7` 58.0, `-d 1` 42.8 (0.80×). Acceptance falls monotonically 0.758 → 0.523. |
+| DFlash2 depth curve (7.7 follow-up) | Rejected for long context; opt-in only | Greedy, cold prefill: d4/plain 0.93× (2k) → 0.88× (8k) → 0.85× (32k) → 0.72× (64k) → 0.58× (131k). Prefill unchanged; acceptance flat ~50%. Verify cost grows with depth. |
+| DFlash2 adaptive policy (7.7 follow-up) | `fixed -d 3` preferred; controller miscalibrated | 8k: fixed `-d 3` 38.95 vs adaptive `-d 4` 36.25 (+7.4%); 16k: 29.24 vs 28.76 (+1.7%). Controller picks ~2.96 at 8k yet is slower — `kMoeRelativeCost`/`kMoeContextCost` are 35B constants. |
 
 ## Measurement preconditions
 
