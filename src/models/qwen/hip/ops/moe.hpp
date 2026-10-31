@@ -197,6 +197,19 @@ void LaunchFlintGatherQ8Act(const void* x_q8, void* slot_q8,
                                              std::size_t expert_ff,
                                              std::size_t hidden) noexcept;
 
+/// True when the grouped gate/up WMMA kernel covers this layer's gate/up
+/// types and shapes (gate == up in a no-offset WK format, 128-divisible m).
+[[nodiscard]] bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
+                                                   core::GgmlType up_type,
+                                                   std::size_t expert_ff,
+                                                   std::size_t hidden) noexcept;
+
+/// True when the grouped down WMMA kernel covers this layer's down type and
+/// shapes (Q8_0/Q6_K/IQ4_XS, 128-divisible m).
+[[nodiscard]] bool FlintGroupedDownWmmaSupported(core::GgmlType down_type,
+                                                 std::size_t expert_ff,
+                                                 std::size_t hidden) noexcept;
+
 /// gate_out[slot, r] = gate_e[r] . x[slot] and up likewise for every tile,
 /// with x read from the slot-major tiled Q8_1 buffer and the expert resolved
 /// per block through the tile table. Outputs are f32 rows in slot order.

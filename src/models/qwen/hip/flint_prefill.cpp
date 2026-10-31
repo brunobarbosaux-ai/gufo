@@ -505,33 +505,38 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
               prefill.shared_out, stream);
       mark(kShared);
 
-      // Routed experts. The grouped WMMA route runs the buckets on the same
+      // Routed experts. The grouped WMMA kernels run the buckets on the same
       // int8 tensor cores as the projections; the scalar grouped pair stays
-      // for formats the WMMA kernels do not cover.
+      // for formats the WMMA kernels do not cover. Each stage routes
+      // independently: a layer whose gate/up is WMMA-capable but whose down
+      // type is not (e.g. IQ4_XS gate/up with a Q5_K down) still runs its
+      // gate/up on the grouped WMMA kernel.
       const std::size_t slab_gate =
           quant::EncodedSizeBytes(layer.ffn_gate_exps.type, expert_slab);
       const std::size_t slab_up =
           quant::EncodedSizeBytes(layer.ffn_up_exps.type, expert_slab);
       const std::size_t slab_down =
           quant::EncodedSizeBytes(layer.ffn_down_exps.type, expert_slab);
-      const bool wmma_route =
-          FlintGroupedWmmaSupported(layer.ffn_gate_exps.type,
-                                    layer.ffn_up_exps.type,
-                                    layer.ffn_down_exps.type, expert_ff,
-                                    hidden) &&
+      const bool wmma_gate_up =
+          FlintGroupedGateUpWmmaSupported(layer.ffn_gate_exps.type,
+                                          layer.ffn_up_exps.type, expert_ff,
+                                          hidden) &&
           !debug_force_scalar;
-      if (wmma_route) {
-        // The scratch is sized for a full 2048-token chunk, but a verify
-        // chunk carries only n*used slots. Bound the tile grid and the
-        // slot-wide elementwise passes by the actual slot count so a small
-        // chunk does not sweep the whole 16k-slot scratch (7.7).
-        const std::size_t tile_bound =
-            std::min(prefill.slot_capacity / 16, slots);
-        const std::size_t slot_bound = tile_bound * 16;
+      const bool wmma_down =
+          FlintGroupedDownWmmaSupported(layer.ffn_down_exps.type, expert_ff,
+                                        hidden) &&
+          !debug_force_scalar;
+      // The scratch is sized for a full 2048-token chunk, but a verify
+      // chunk carries only n*used slots. Bound the tile grid and the
+      // slot-wide elementwise passes by the actual slot count so a small
+      // chunk does not sweep the whole 16k-slot scratch (7.7).
+      const std::size_t tile_bound =
+          std::min(prefill.slot_capacity / 16, slots);
+      const std::size_t slot_bound = tile_bound * 16;
+      if (wmma_gate_up) {
         LaunchFlintGatherQ8Act(prefill.q8_normed, prefill.slot_q8,
                                prefill.slot_tokens, prefill.expert_offsets,
-                               config.expert_count, slot_bound,
-                               hidden, stream);
+                               config.expert_count, slot_bound, hidden, stream);
         LaunchFlintMoeGroupedGateUpWmma(
             layer.ffn_gate_exps.data, layer.ffn_up_exps.data,
             layer.ffn_gate_exps.type, prefill.slot_q8, prefill.act_slots,
@@ -540,25 +545,25 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
             config.expert_count, expert_ff, hidden, slab_gate, stream);
         LaunchBatchedSwiGLUActivation(prefill.act_slots, prefill.up_slots,
                                       prefill.act_slots, nullptr,
-                                      slot_bound * expert_ff,
-                                      stream);
-        LaunchQuantizeActivationQ8_1FromFp32(prefill.act_slots,
-                                             prefill.act_q8,
-                                             slot_bound, expert_ff,
-                                             stream);
-        LaunchFlintMoeGroupedDownWmma(
-            layer.ffn_down_exps.data, layer.ffn_down_exps.type,
-            prefill.act_q8, prefill.down_slots,
-            prefill.expert_offsets, prefill.slot_weights, prefill.tile_expert,
-            prefill.tile_slot0, prefill.tile_count, tile_bound,
-            config.expert_count, expert_ff, hidden, slab_down, stream);
+                                      slot_bound * expert_ff, stream);
       } else {
         LaunchFlintMoeBatchSwiGLU(
             layer.ffn_gate_exps.data, layer.ffn_up_exps.data,
             layer.ffn_gate_exps.type, layer.ffn_up_exps.type, prefill.normed,
-            prefill.act_slots,
-            prefill.expert_offsets, prefill.slot_tokens, config.expert_count,
-            expert_ff, hidden, slab_gate, slab_up, stream);
+            prefill.act_slots, prefill.expert_offsets, prefill.slot_tokens,
+            config.expert_count, expert_ff, hidden, slab_gate, slab_up,
+            stream);
+      }
+      if (wmma_down) {
+        LaunchQuantizeActivationQ8_1FromFp32(prefill.act_slots, prefill.act_q8,
+                                             slot_bound, expert_ff, stream);
+        LaunchFlintMoeGroupedDownWmma(
+            layer.ffn_down_exps.data, layer.ffn_down_exps.type,
+            prefill.act_q8, prefill.down_slots, prefill.expert_offsets,
+            prefill.slot_weights, prefill.tile_expert, prefill.tile_slot0,
+            prefill.tile_count, tile_bound, config.expert_count, expert_ff,
+            hidden, slab_down, stream);
+      } else {
         LaunchFlintMoeBatchDown(
             layer.ffn_down_exps.data, layer.ffn_down_exps.type,
             prefill.act_slots, prefill.down_slots, prefill.expert_offsets,

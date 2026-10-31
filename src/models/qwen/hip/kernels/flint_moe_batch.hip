@@ -1411,14 +1411,13 @@ void LaunchFlintGatherQ8Act(const void* x_q8, void* slot_q8,
       static_cast<std::int8_t*>(slot_q8), static_cast<int>(hidden / 32));
 }
 
-bool FlintGroupedWmmaSupported(core::GgmlType gate_up_type,
-                               core::GgmlType up_type,
-                               core::GgmlType down_type, std::size_t expert_ff,
-                               std::size_t hidden) noexcept {
+bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
+                                     core::GgmlType up_type,
+                                     std::size_t expert_ff,
+                                     std::size_t hidden) noexcept {
   // The grouped gate/up kernel mirrors WKQuantA8's no-offset formats; the
   // fused kernel decodes gate and up rows with the SAME type, so a layer with
   // gate != up (bartowski IQ4_XS blk.2) must fall back to the scalar pair.
-  // The down kernel covers Q8_0 / Q6_K / IQ4_XS stacks.
   const bool gate_up_ok =
       gate_up_type == up_type &&
       (gate_up_type == core::GgmlType::kQ6_K ||
@@ -1426,11 +1425,28 @@ bool FlintGroupedWmmaSupported(core::GgmlType gate_up_type,
        gate_up_type == core::GgmlType::kIQ4_NL ||
        gate_up_type == core::GgmlType::kIQ4_XS ||
        gate_up_type == core::GgmlType::kIQ3_S);
+  return gate_up_ok && expert_ff % 128 == 0 && hidden % 128 == 0 &&
+         hidden % 64 == 0 && expert_ff % 64 == 0;
+}
+
+bool FlintGroupedDownWmmaSupported(core::GgmlType down_type,
+                                   std::size_t expert_ff,
+                                   std::size_t hidden) noexcept {
+  // The down kernel covers Q8_0 / Q6_K / IQ4_XS stacks.
   const bool down_ok = down_type == core::GgmlType::kQ8_0 ||
                        down_type == core::GgmlType::kQ6_K ||
                        down_type == core::GgmlType::kIQ4_XS;
-  return gate_up_ok && down_ok && expert_ff % 128 == 0 && hidden % 128 == 0 &&
+  return down_ok && expert_ff % 128 == 0 && hidden % 128 == 0 &&
          hidden % 64 == 0 && expert_ff % 64 == 0;
+}
+
+bool FlintGroupedWmmaSupported(core::GgmlType gate_up_type,
+                               core::GgmlType up_type,
+                               core::GgmlType down_type, std::size_t expert_ff,
+                               std::size_t hidden) noexcept {
+  return FlintGroupedGateUpWmmaSupported(gate_up_type, up_type, expert_ff,
+                                         hidden) &&
+         FlintGroupedDownWmmaSupported(down_type, expert_ff, hidden);
 }
 
 void LaunchFlintMoeGroupedGateUpWmma(const void* gate_stack,
