@@ -570,14 +570,21 @@ void TestRealArtifactInventory() {
   //   UD-Q6_K_XL:  gate/up Q6_K (46) + Q8_0 (1);  down Q8_0 / Q6_K.
   //   IQ4_XS:      gate/up IQ4_XS (45), blk.2 gate IQ4_XS / up Q5_K,
   //                blk.48 gate Q5_K / up Q5_K, down IQ4_XS / Q6_K.
+  //   UD-Q4_K_XL:  gate/up Q5_K (16) + IQ4_XS (25) + Q4_K (3) + IQ3_S (1)
+  //                + Q8_0 (1) + Q6_K (1); down Q5_K / IQ4_XS / Q8_0 / Q6_K.
+  //                Layers: 16 Q5_K/Q5_K/Q5_K; 16 IQ4_XS x3; 9 IQ4_XS/IQ4_XS/
+  //                Q5_K; 3 Q4_K/Q4_K/Q5_K; 1 IQ3_S/IQ3_S/Q5_K; 1 Q5_K/Q5_K/
+  //                Q8_0; 1 Q5_K/Q5_K/Q6_K.
   // The router is an unquantized F32 or BF16 tensor depending on the
   // artifact (the loader rejects quantized routers, F-C2).
   const std::set<gufo::core::GgmlType> accepted_gate_up = {
       gufo::core::GgmlType::kQ6_K, gufo::core::GgmlType::kQ8_0,
-      gufo::core::GgmlType::kIQ4_XS, gufo::core::GgmlType::kQ5_K};
+      gufo::core::GgmlType::kIQ4_XS, gufo::core::GgmlType::kQ5_K,
+      gufo::core::GgmlType::kQ4_K, gufo::core::GgmlType::kIQ3_S};
   const std::set<gufo::core::GgmlType> accepted_down = {
       gufo::core::GgmlType::kQ8_0, gufo::core::GgmlType::kQ6_K,
-      gufo::core::GgmlType::kIQ4_XS, gufo::core::GgmlType::kQ5_K};
+      gufo::core::GgmlType::kIQ4_XS, gufo::core::GgmlType::kQ5_K,
+      gufo::core::GgmlType::kQ4_K, gufo::core::GgmlType::kIQ3_S};
   const std::set<gufo::core::GgmlType> accepted_router = {
       gufo::core::GgmlType::kF32, gufo::core::GgmlType::kBF16,
       gufo::core::GgmlType::kF16};
