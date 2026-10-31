@@ -589,9 +589,15 @@ __global__ void __launch_bounds__(kMoEWavesPerBlock * 32, 4)
     return;
   }
 
-  if (false && dt == core::GgmlType::kIQ4_XS && ff % 256 == 0) {
+  if (dt == core::GgmlType::kIQ4_XS && ff % 256 == 0) {
     // IQ4_XS 2-row down loop: same shape as the SwiGLU path — one
-    // butterfly per row, act_e shared across the lane's two rows.
+    // butterfly per row, act_e shared across the lane's two rows. The
+    // epilogue writes this job slot's disjoint partials row (deterministic
+    // contract, 3.6); FlintFusedMoEReduceKernel sums the slots in job order.
+    // 8.4d: this block was committed disabled in 597673f3 and its epilogue
+    // still used the retired per-row atomicAdd; the body is the validated
+    // IQ4_XS super-block decode, only the epilogue is brought onto the
+    // partials contract.
     const std::size_t supers = ff / 256;
     const auto* d_blocks = static_cast<const IQ4XSBlock*>(down);
     const std::uint32_t quad = lane % 4u;
