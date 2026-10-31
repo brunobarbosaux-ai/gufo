@@ -827,6 +827,19 @@ int main() {
   // Mixed: IQ4_XS gate/up with Q6_K down (the fused blk.48 shape minus its
   // Q5_K gate) at a flint-adjacent shape.
   RunCase(64, 4, 8, 512, 256, GgmlType::kIQ4_XS, GgmlType::kQ6_K, 0x06C45U);
+  // 8.4b: Q8_0 gate/up (the Q4_K_XL odd layer, Q5_K/Q5_K/Q8_0). No min
+  // term, one scale per 32; already a down type. Gate/up and down both Q8_0
+  // exercises the newly whitelisted gate/up instantiation.
+  RunRowsGridCase(1, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x80E10U);
+  RunRowsGridCase(7, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x80E70U);
+  RunRowsGridCase(100, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x80E640U);
+  RunRowsGridCase(512, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x80E512U);
+  // Mixed: Q8_0 gate/up with Q5_K... not yet a down type (8.4c). Q8_0
+  // gate/up with Q6_K down is the Q6 odd layer (Q8_0 x3 there is uniform).
+  RunRowsGridCase(100, GgmlType::kQ8_0, GgmlType::kQ6_K, 0x80E60DU);
+  // Small case: tiny buckets at 16-tile granularity, Q8_0 gate/up + Q8_0 down.
+  RunCase(40, 3, 8, 256, 128, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x84BU);
+  RunCase(100, 6, 16, 512, 256, GgmlType::kQ8_0, GgmlType::kQ8_0, 0x84B100U);
   // Router: partial expert tile + partial token tile (37 tokens, 8 experts
   // against 32x32 block tiles), all three weight storages — bf16 is the
   // artifact's actual router format (F-C2); and the flint shape.

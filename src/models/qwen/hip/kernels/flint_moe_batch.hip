@@ -1420,7 +1420,8 @@ bool FlintGroupedGateUpWmmaSupported(core::GgmlType gate_up_type,
   // gate != up (bartowski IQ4_XS blk.2) must fall back to the scalar pair.
   const bool gate_up_ok =
       gate_up_type == up_type &&
-      (gate_up_type == core::GgmlType::kQ6_K ||
+      (gate_up_type == core::GgmlType::kQ8_0 ||
+       gate_up_type == core::GgmlType::kQ6_K ||
        gate_up_type == core::GgmlType::kQ3_K ||
        gate_up_type == core::GgmlType::kIQ4_NL ||
        gate_up_type == core::GgmlType::kIQ4_XS ||
@@ -1475,6 +1476,9 @@ void LaunchFlintMoeGroupedGateUpWmma(const void* gate_stack,
         static_cast<int>(hidden), slab_bytes);
   };
   switch (type) {
+    case core::GgmlType::kQ8_0:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ8_0>{});
+      break;
     case core::GgmlType::kQ6_K:
       launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ6_K>{});
       break;
