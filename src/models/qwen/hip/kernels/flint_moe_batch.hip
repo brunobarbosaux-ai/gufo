@@ -767,10 +767,12 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedGateUpWmmaKernel(
       WType == core::GgmlType::kQ6_K || WType == core::GgmlType::kQ3_K;
   constexpr bool HasOffset =
       WType == core::GgmlType::kQ4_K || WType == core::GgmlType::kQ5_K;
-  // The affine instantiations hold the per-row min term on top of the 32
-  // accumulators and spill at G=2; one G-tile (16 accumulator floats) clears
-  // the spill at a small weight-reread cost.
-  constexpr int G = HasOffset ? 1 : kFlintGroupTiles;
+  // 8.14e: one decoded weight block feeds G activation tiles, amortizing the
+  // weight dequant over G*16 tokens (the fork's BN>16 lever, expressed as the
+  // existing group-tile mechanism). The affine types (Q4_K/Q5_K) previously
+  // forced G=1 to dodge a register spill (8.4c); the spill is re-measured in
+  // this step rather than assumed.
+  constexpr int G = kFlintGroupTiles;
   constexpr int kScaleHalves = PerHalfScale ? 2 : 1;
 
   const int t = static_cast<int>(blockIdx.x);
