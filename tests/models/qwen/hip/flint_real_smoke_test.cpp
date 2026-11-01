@@ -537,7 +537,8 @@ void RunFlashCheck() {
         static_cast<std::size_t>(batch) * kHeads * kHeadDim * sizeof(float),
         stream));
     if (!gufo::hip::LaunchFlintWmmaAttention(
-            d_q, d_k, d_v, d_out, /*layer_idx=*/0, start_pos, batch,
+            d_q, d_k, d_v, /*k_cache_f16=*/nullptr, /*v_cache_f16=*/nullptr,
+            d_out, /*layer_idx=*/0, start_pos, batch,
             kMaxContext, stream, &policy)) {
       std::cerr << "FAIL: launcher refused batch=" << batch << "\n";
       ++failures;
@@ -1866,6 +1867,8 @@ void RunRollbackCheck(const gufo::hip::FlintGpuModel& model,
 
   gufo::hip::FlintGpuArena arena_a(config, max_context);
   gufo::hip::FlintGpuArena arena_b(config, max_context);
+  const bool kMirrorB =
+      std::getenv("GUFO_FLINT_ROLLBACK_MIRROR") != nullptr;
   const auto buf_a = arena_a.GetBuffers();
   const auto buf_b = arena_b.GetBuffers();
   const auto pre_a = arena_a.GetPrefillBuffers();
@@ -1888,7 +1891,10 @@ void RunRollbackCheck(const gufo::hip::FlintGpuModel& model,
   // Arena B: verify only the j accepted rows, then decode at the same spot.
   gufo::hip::ExecuteFlintVerifyChunk(
       model.GetWeights(),
-      std::span<const std::uint32_t>(draft.data(), kAccept), P, buf_b, pre_b);
+      kMirrorB
+          ? std::span<const std::uint32_t>(draft.data(), kDraft)
+          : std::span<const std::uint32_t>(draft.data(), kAccept),
+      P, buf_b, pre_b);
   gufo::hip::ExecuteFlintDecodeStep(
       model.GetWeights(), draft[kAccept], P + kAccept,
       /*compute_logits=*/true, buf_b, nullptr, arena_b.GetGraphState());
@@ -1904,13 +1910,22 @@ void RunRollbackCheck(const gufo::hip::FlintGpuModel& model,
 
   if (std::memcmp(logits_a.data(), logits_b.data(), vocab * sizeof(float)) !=
       0) {
+    std::size_t ndiff = 0;
+    std::size_t argmax_a = 0, argmax_b = 0;
     for (std::size_t v = 0; v < vocab; ++v) {
       if (std::memcmp(&logits_a[v], &logits_b[v], sizeof(float)) != 0) {
-        std::cout << "rollback: first diff at index " << v << " a="
-                  << logits_a[v] << " b=" << logits_b[v] << "\n";
-        break;
+        if (ndiff == 0) {
+          std::cout << "rollback: first diff at index " << v << " a="
+                    << logits_a[v] << " b=" << logits_b[v] << "\n";
+        }
+        ++ndiff;
       }
+      if (logits_a[v] > logits_a[argmax_a]) argmax_a = v;
+      if (logits_b[v] > logits_b[argmax_b]) argmax_b = v;
     }
+    std::cout << "rollback: ndiff=" << ndiff << "/" << vocab
+              << " argmax_a=" << argmax_a << " argmax_b=" << argmax_b
+              << "\n";
     Expect(false, "rollback: decode after rejected verify is not bit-exact");
   }
   std::cout << "rollback: k=" << kDraft << " j=" << kAccept
@@ -2059,13 +2074,14 @@ int main(int argc, char** argv) {
   gufo::models::QwenKvCache kv(config.num_layers,
                                config.num_key_value_heads, max_context,
                                config.head_dim);
-  // Mirror the GPU's f16 KV twin planes (GUFO_FLINT_KV_F16=1 opts in —
-  // default OFF while the serve determinism issue is open): round-once-
-  // at-write is part of the computation under test, so the CPU oracle
-  // stores the same rounded K/V and the G3 gate keeps its teeth.
+  // Mirror the GPU's KV planes (8.12): the GPU stores f16 K/V by default
+  // (the fork's kFp16 model) and fp32 only under GUFO_FLINT_KV_F32=1, so the
+  // CPU oracle must store exactly the same rounded K/V or step 0 craters on
+  // a format mismatch, not a bug. Round-once-at-write is part of the
+  // computation under test, so the G3 gate keeps its teeth.
   kv.SetF16Rounding([] {
-    const char* v = std::getenv("GUFO_FLINT_KV_F16");
-    return v != nullptr && v[0] == '1';
+    const char* v = std::getenv("GUFO_FLINT_KV_F32");
+    return v == nullptr || v[0] != '1';
   }());
   gufo::models::FlintScratchArena arena(config);
   std::vector<float> cpu_logits(config.vocab_size);

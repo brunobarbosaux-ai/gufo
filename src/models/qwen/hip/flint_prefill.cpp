@@ -343,8 +343,9 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
                            buffers.kv_layer_base[layer_idx],
                            buffers.kv_layer_rows[layer_idx]);
       wmma_attention = LaunchFlintWmmaAttention(
-          prefill.q, buffers.k_cache, buffers.v_cache, prefill.attn_out,
-          layer_idx, start_pos, n, buffers.max_context, stream, &policy,
+          prefill.q, buffers.k_cache, buffers.v_cache, buffers.k_cache_f16,
+          buffers.v_cache_f16, prefill.attn_out, layer_idx, start_pos, n,
+          buffers.max_context, stream, &policy,
           buffers.kv_layer_base[layer_idx]);
     }
     if (!wmma_attention) {

@@ -207,6 +207,16 @@ FlintGpuArena::FlintGpuArena(const core::ModelConfig& config,
       config.intermediate_size,
       std::max<std::size_t>(config.expert_feed_forward_length,
                             config.expert_shared_feed_forward_length));
+  // f16 KV planes (8.12, default ON): one token-major f16 pair is the only
+  // KV storage (the fork's kFp16 model) — half the global-layer read bytes
+  // and ~4 GB less arena at -c 65536 on Flint-40B. GUFO_FLINT_KV_F32=1 opts
+  // back to fp32-only planes as a debug/A-B mode (head-major, snapshots
+  // carry fp32). The old fp32+f16 twin mode is gone: single-plane keeps
+  // writers, readers, snapshots and restore in one consistent layout.
+  static const bool kv_f32_debug = [] {
+    const char* v = std::getenv("GUFO_FLINT_KV_F32");
+    return v != nullptr && v[0] == '1';
+  }();
   const std::size_t plane =
       FlintArenaPlaneElements(config, max_context, &kv_layer_base_,
                               &kv_layer_rows_);
@@ -244,7 +254,7 @@ FlintGpuArena::FlintGpuArena(const core::ModelConfig& config,
            config.expert_feed_forward_length +
        config.expert_shared_feed_forward_length) +  // act_moe (F-J1 fused)
       config.vocab_size +  // logits
-      plane * 2 +  // k/v cache
+      plane * 2 +  // block reserved (fp32 planes unused in f16 mode; kept for layout parity)
       target_layer_count * hidden_size +  // DFlash-2 decode capture
       splitkv_floats;  // split-KV attention scratch (flag-gated)
   scratch_bytes_ = scratch_floats * sizeof(float) +
@@ -279,28 +289,34 @@ FlintGpuArena::FlintGpuArena(const core::ModelConfig& config,
           config.expert_feed_forward_length +
       config.expert_shared_feed_forward_length);
   buffers_.logits = alloc(config.vocab_size);
-  buffers_.k_cache = alloc(plane);
-  buffers_.v_cache = alloc(plane);
+  // f16 default: the fp32 planes are not storage at all — the block still
+  // reserves their room (layout parity with the pre-8.12 scratch map), but
+  // the pointers stay null so no reader can fall back to a plane nobody
+  // writes. GUFO_FLINT_KV_F32=1 keeps the fp32 pair as the only plane.
+  if (kv_f32_debug) {
+    buffers_.k_cache = alloc(plane);
+    buffers_.v_cache = alloc(plane);
+  } else {
+    buffers_.k_cache = nullptr;
+    buffers_.v_cache = nullptr;
+    (void)alloc(plane * 2);  // reserved, unused
+  }
   if (target_layer_count != 0) {
     buffers_.target_layer_features = alloc(target_layer_count * hidden_size);
     buffers_.target_layer_ids = target_layer_ids_.data();
     buffers_.target_layer_count = target_layer_count;
   }
-  // f16 KV twin planes (GUFO_FLINT_KV_F16, default OFF while the serve's
-  // multi-request determinism issue is open — see the f16-KV investigation
-  // notes; =1 opts in): token-major layout, same element count as one
-  // fp32 plane, half the bytes. Written alongside fp32 by every KV-write
-  // kernel; the f16 attention instantiations read these, halving the
-  // global-layer KV bytes per decode step.
-  static const bool kv_f16_enabled = [] {
-    const char* v = std::getenv("GUFO_FLINT_KV_F16");
-    return v != nullptr && v[0] == '1';
-  }();
-  if (kv_f16_enabled) {
+  if (kv_f32_debug) {
+    // fp32 debug mode: fp32 planes only, no f16 pair.
+  } else {
     HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&buffers_.k_cache_f16),
                         plane * sizeof(__half)));
     HIP_CHECK(hipMalloc(reinterpret_cast<void**>(&buffers_.v_cache_f16),
                         plane * sizeof(__half)));
+    if (std::getenv("GUFO_FLINT_KV_ZERO") != nullptr) {
+      HIP_CHECK(hipMemset(buffers_.k_cache_f16, 0, plane * sizeof(__half)));
+      HIP_CHECK(hipMemset(buffers_.v_cache_f16, 0, plane * sizeof(__half)));
+    }
   }
   if (splitkv_floats != 0) {
     buffers_.attn_splitkv_scratch = alloc(splitkv_floats);

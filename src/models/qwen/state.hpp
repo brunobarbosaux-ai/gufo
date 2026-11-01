@@ -260,8 +260,9 @@ public:
   void AdvancePos() noexcept { ++current_pos_; }
 
   /// Stores K/V through the f16 grid (round-to-nearest-even) on write —
-  /// mirrors the GPU's f16 KV twin planes (GUFO_FLINT_KV_F16) so the CPU
-  /// oracle computes the same math and the G3 gate keeps its teeth. Only
+  /// mirrors the GPU's KV planes (f16 by default, fp32 under
+  /// GUFO_FLINT_KV_F32=1) so the CPU oracle computes the same math and the
+  /// G3 gate keeps its teeth. Only
   /// the flint write path (FlintWriteKv) honors this; the qwen forward
   /// writes through the slices directly and is unaffected.
   void SetF16Rounding(bool on) noexcept { f16_rounding_ = on; }

@@ -51,10 +51,10 @@ __global__ void WriteKVCachePtrKernel(
     const std::size_t f16_offset = FlintKvOffset<__half>(
         layer_base, kv_h, pos, rows, max_context, num_kv_heads, head_dim);
     if (k_cache_f16 != nullptr) {
-      k_cache_f16[f16_offset] = __float2half_rn(key);
+      k_cache_f16[f16_offset + tid] = __float2half_rn(key);
     }
     if (v_cache_f16 != nullptr) {
-      v_cache_f16[f16_offset] = __float2half_rn(val);
+      v_cache_f16[f16_offset + tid] = __float2half_rn(val);
     }
   }
 }

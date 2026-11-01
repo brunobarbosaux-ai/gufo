@@ -2860,31 +2860,44 @@ private:
   std::vector<TextRunnerToken> rollback_tokens_;
 };
 
-/// Immutable host copy of one flint state at a checkpoint (5.3c): the fp32
-/// KV planes and the frontier logits. The f16 KV twins are not captured (they
-/// are opt-in and the snapshot refuses to run while they are allocated).
+/// Immutable host copy of one flint state at a checkpoint (5.3c): the live
+/// KV planes and the frontier logits. 8.12: the planes are fp32 (debug mode)
+/// or f16 (default) — exactly one pair is populated, matching the state's
+/// arena; RestoreOrFork validates the type against the restoring state.
 class FlintTextRunnerSnapshot final : public TextRunnerSnapshot {
 public:
   hip::FlintKvWindowClass window_class;
   std::size_t position{0};
   // Empty when the state had no frontier logits (position 0).
   std::vector<float> frontier_logits;
+  // fp32 planes (GUFO_FLINT_KV_F32 debug mode) — empty in the f16 default.
   std::vector<float> k_plane;
   std::vector<float> v_plane;
+  // f16 planes (default) — token-major, one element per fp32 element.
+  std::vector<std::uint16_t> k_plane_f16;
+  std::vector<std::uint16_t> v_plane_f16;
+
+  [[nodiscard]] bool IsF16() const noexcept { return !k_plane_f16.empty(); }
 
   [[nodiscard]] std::size_t PayloadBytes() const noexcept override {
-    return (k_plane.size() + v_plane.size() + frontier_logits.size()) *
-               sizeof(float) +
+    const std::size_t element_bytes = IsF16() ? sizeof(std::uint16_t) : sizeof(float);
+    const std::size_t plane_elements =
+        IsF16() ? k_plane_f16.size() + v_plane_f16.size()
+                : k_plane.size() + v_plane.size();
+    return plane_elements * element_bytes +
+           frontier_logits.size() * sizeof(float) +
            sizeof(hip::FlintKvWindowClass) + sizeof(std::size_t);
   }
 };
 
 // Persistent (disk) layout for a flint snapshot (F-I5, 5.5). The in-memory
 // snapshot keeps host vectors; the disk payload is a fixed header followed by
-// the frontier logits and the two fp32 KV planes, so a restart rebuilds a
+// the frontier logits and the two KV planes (fp32 or f16 — 8.12 carries the
+// live plane type in the header), so a restart rebuilds a
 // FlintTextRunnerSnapshot and reuses RestoreOrFork's validation.
 constexpr std::uint32_t kFlintPersistentMagic = 0x464C4E54U;  // "FLNT"
-constexpr std::uint32_t kFlintPersistentVersion = 1;
+// v2: plane_type field (0 = fp32 debug, 1 = f16 default) + f16 planes.
+constexpr std::uint32_t kFlintPersistentVersion = 2;
 
 struct FlintPersistentHeader {
   std::uint32_t magic;
@@ -2892,7 +2905,7 @@ struct FlintPersistentHeader {
   std::uint32_t sliding_window;
   std::uint32_t num_layers;
   std::uint32_t max_context;
-  std::uint32_t reserved;
+  std::uint32_t plane_type;  // 0 = fp32, 1 = f16
   std::uint64_t rows_checksum;
   std::uint64_t position;
   std::uint64_t frontier_count;
@@ -3400,7 +3413,10 @@ public:
     const std::size_t plane = flint.arena().GetKvPlaneElements();
     const std::size_t frontier =
         flint.has_frontier_logits() ? flint.logits().size() : 0;
-    return (2 * plane + frontier) * sizeof(float) +
+    const std::size_t element_bytes =
+        flint.buffers().k_cache_f16 != nullptr ? sizeof(std::uint16_t)
+                                               : sizeof(float);
+    return (2 * plane) * element_bytes + frontier * sizeof(float) +
            sizeof(hip::FlintKvWindowClass) + sizeof(std::size_t);
   }
 
@@ -3413,16 +3429,29 @@ public:
     auto snapshot = std::make_unique<FlintTextRunnerSnapshot>();
     snapshot->window_class = flint.arena().WindowClass();
     snapshot->position = flint.position();
-    snapshot->k_plane.resize(plane);
-    snapshot->v_plane.resize(plane);
-    // The state is frozen during capture, so its own stream is the only
-    // ordering needed; no shared scratch is touched.
-    HIP_CHECK(hipMemcpyAsync(snapshot->k_plane.data(), buffers.k_cache,
-                             plane * sizeof(float), hipMemcpyDeviceToHost,
-                             buffers.stream));
-    HIP_CHECK(hipMemcpyAsync(snapshot->v_plane.data(), buffers.v_cache,
-                             plane * sizeof(float), hipMemcpyDeviceToHost,
-                             buffers.stream));
+    if (buffers.k_cache_f16 != nullptr) {
+      // f16 default (8.12): capture the token-major f16 planes.
+      snapshot->k_plane_f16.resize(plane);
+      snapshot->v_plane_f16.resize(plane);
+      HIP_CHECK(hipMemcpyAsync(snapshot->k_plane_f16.data(),
+                               buffers.k_cache_f16,
+                               plane * sizeof(std::uint16_t),
+                               hipMemcpyDeviceToHost, buffers.stream));
+      HIP_CHECK(hipMemcpyAsync(snapshot->v_plane_f16.data(),
+                               buffers.v_cache_f16,
+                               plane * sizeof(std::uint16_t),
+                               hipMemcpyDeviceToHost, buffers.stream));
+    } else {
+      // fp32 debug mode (GUFO_FLINT_KV_F32=1): capture the fp32 planes.
+      snapshot->k_plane.resize(plane);
+      snapshot->v_plane.resize(plane);
+      HIP_CHECK(hipMemcpyAsync(snapshot->k_plane.data(), buffers.k_cache,
+                               plane * sizeof(float), hipMemcpyDeviceToHost,
+                               buffers.stream));
+      HIP_CHECK(hipMemcpyAsync(snapshot->v_plane.data(), buffers.v_cache,
+                               plane * sizeof(float), hipMemcpyDeviceToHost,
+                               buffers.stream));
+    }
     HIP_CHECK(hipStreamSynchronize(buffers.stream));
     if (flint.has_frontier_logits()) {
       snapshot->frontier_logits = flint.logits();
@@ -3443,21 +3472,43 @@ public:
     }
     RequireFlintSnapshotLayout(flint);
     const std::size_t plane = flint.arena().GetKvPlaneElements();
-    if (typed->k_plane.size() != plane || typed->v_plane.size() != plane ||
-        typed->position > max_context_) {
+    const auto buffers = flint.buffers();
+    const bool state_f16 = buffers.k_cache_f16 != nullptr;
+    if (state_f16 != typed->IsF16()) {
+      throw std::invalid_argument(
+          "flint snapshot KV plane type does not match the arena "
+          "(fp32 debug vs f16 default)");
+    }
+    if (state_f16) {
+      if (typed->k_plane_f16.size() != plane ||
+          typed->v_plane_f16.size() != plane ||
+          typed->position > max_context_) {
+        throw std::invalid_argument("flint snapshot payload size mismatch");
+      }
+    } else if (typed->k_plane.size() != plane ||
+               typed->v_plane.size() != plane ||
+               typed->position > max_context_) {
       throw std::invalid_argument("flint snapshot payload size mismatch");
     }
     if (!typed->frontier_logits.empty() &&
         typed->frontier_logits.size() != flint.logits().size()) {
       throw std::invalid_argument("flint snapshot logits size mismatch");
     }
-    const auto buffers = flint.buffers();
-    HIP_CHECK(hipMemcpyAsync(buffers.k_cache, typed->k_plane.data(),
-                             plane * sizeof(float), hipMemcpyHostToDevice,
-                             buffers.stream));
-    HIP_CHECK(hipMemcpyAsync(buffers.v_cache, typed->v_plane.data(),
-                             plane * sizeof(float), hipMemcpyHostToDevice,
-                             buffers.stream));
+    if (state_f16) {
+      HIP_CHECK(hipMemcpyAsync(buffers.k_cache_f16, typed->k_plane_f16.data(),
+                               plane * sizeof(std::uint16_t),
+                               hipMemcpyHostToDevice, buffers.stream));
+      HIP_CHECK(hipMemcpyAsync(buffers.v_cache_f16, typed->v_plane_f16.data(),
+                               plane * sizeof(std::uint16_t),
+                               hipMemcpyHostToDevice, buffers.stream));
+    } else {
+      HIP_CHECK(hipMemcpyAsync(buffers.k_cache, typed->k_plane.data(),
+                               plane * sizeof(float), hipMemcpyHostToDevice,
+                               buffers.stream));
+      HIP_CHECK(hipMemcpyAsync(buffers.v_cache, typed->v_plane.data(),
+                               plane * sizeof(float), hipMemcpyHostToDevice,
+                               buffers.stream));
+    }
     HIP_CHECK(hipStreamSynchronize(buffers.stream));
     flint.set_position(typed->position);
     flint.clear_rollback();
@@ -3481,9 +3532,10 @@ public:
           "flint persistent snapshot requires a flint snapshot");
     }
     return sizeof(FlintPersistentHeader) +
-           (typed->frontier_logits.size() + typed->k_plane.size() +
-            typed->v_plane.size()) *
-               sizeof(float);
+           typed->frontier_logits.size() * sizeof(float) +
+           (typed->k_plane.size() + typed->v_plane.size()) * sizeof(float) +
+           (typed->k_plane_f16.size() + typed->v_plane_f16.size()) *
+               sizeof(std::uint16_t);
   }
 
   [[nodiscard]] std::size_t SerializePersistentSnapshot(
@@ -3501,14 +3553,24 @@ public:
     const FlintPersistentHeader header = FlintPersistentHeaderFor(*typed);
     std::memcpy(destination.data(), &header, sizeof(header));
     std::size_t offset = sizeof(header);
-    const auto write = [&](const std::vector<float>& plane) {
+    const auto write_floats = [&](const std::vector<float>& plane) {
       std::memcpy(destination.data() + offset, plane.data(),
                   plane.size() * sizeof(float));
       offset += plane.size() * sizeof(float);
     };
-    write(typed->frontier_logits);
-    write(typed->k_plane);
-    write(typed->v_plane);
+    const auto write_halves = [&](const std::vector<std::uint16_t>& plane) {
+      std::memcpy(destination.data() + offset, plane.data(),
+                  plane.size() * sizeof(std::uint16_t));
+      offset += plane.size() * sizeof(std::uint16_t);
+    };
+    write_floats(typed->frontier_logits);
+    if (typed->IsF16()) {
+      write_halves(typed->k_plane_f16);
+      write_halves(typed->v_plane_f16);
+    } else {
+      write_floats(typed->k_plane);
+      write_floats(typed->v_plane);
+    }
     return offset;
   }
 
@@ -3523,13 +3585,22 @@ public:
     // directly instead of allocating a second full-size payload.
     const FlintPersistentHeader header = FlintPersistentHeaderFor(*typed);
     sink({reinterpret_cast<const std::uint8_t*>(&header), sizeof(header)});
-    const auto emit = [&](const std::vector<float>& plane) {
+    const auto emit_floats = [&](const std::vector<float>& plane) {
       sink({reinterpret_cast<const std::uint8_t*>(plane.data()),
             plane.size() * sizeof(float)});
     };
-    emit(typed->frontier_logits);
-    emit(typed->k_plane);
-    emit(typed->v_plane);
+    const auto emit_halves = [&](const std::vector<std::uint16_t>& plane) {
+      sink({reinterpret_cast<const std::uint8_t*>(plane.data()),
+            plane.size() * sizeof(std::uint16_t)});
+    };
+    emit_floats(typed->frontier_logits);
+    if (typed->IsF16()) {
+      emit_halves(typed->k_plane_f16);
+      emit_halves(typed->v_plane_f16);
+    } else {
+      emit_floats(typed->k_plane);
+      emit_floats(typed->v_plane);
+    }
   }
 
   void RestorePersistentSnapshot(
@@ -3545,9 +3616,15 @@ public:
       throw std::invalid_argument(
           "flint persistent snapshot has an unknown format");
     }
+    if (header.plane_type > 1u) {
+      throw std::invalid_argument("flint persistent snapshot plane type");
+    }
+    const std::size_t plane_bytes =
+        header.plane_type == 1u ? sizeof(std::uint16_t) : sizeof(float);
     const std::size_t expected =
         sizeof(header) +
-        (header.frontier_count + 2 * header.plane_elements) * sizeof(float);
+        (header.frontier_count * sizeof(float) +
+         2 * header.plane_elements * plane_bytes);
     if (payload.size() != expected) {
       throw std::invalid_argument(
           "flint persistent snapshot payload size mismatch");
@@ -3561,17 +3638,29 @@ public:
     };
     snapshot->position = static_cast<std::size_t>(header.position);
     snapshot->frontier_logits.resize(header.frontier_count);
-    snapshot->k_plane.resize(header.plane_elements);
-    snapshot->v_plane.resize(header.plane_elements);
     std::size_t offset = sizeof(header);
-    const auto read = [&](std::vector<float>& plane) {
+    const auto read_floats = [&](std::vector<float>& plane) {
       std::memcpy(plane.data(), payload.data() + offset,
                   plane.size() * sizeof(float));
       offset += plane.size() * sizeof(float);
     };
-    read(snapshot->frontier_logits);
-    read(snapshot->k_plane);
-    read(snapshot->v_plane);
+    const auto read_halves = [&](std::vector<std::uint16_t>& plane) {
+      std::memcpy(plane.data(), payload.data() + offset,
+                  plane.size() * sizeof(std::uint16_t));
+      offset += plane.size() * sizeof(std::uint16_t);
+    };
+    read_floats(snapshot->frontier_logits);
+    if (header.plane_type == 1u) {
+      snapshot->k_plane_f16.resize(header.plane_elements);
+      snapshot->v_plane_f16.resize(header.plane_elements);
+      read_halves(snapshot->k_plane_f16);
+      read_halves(snapshot->v_plane_f16);
+    } else {
+      snapshot->k_plane.resize(header.plane_elements);
+      snapshot->v_plane.resize(header.plane_elements);
+      read_floats(snapshot->k_plane);
+      read_floats(snapshot->v_plane);
+    }
     RestoreOrFork(state, *snapshot);
   }
 
@@ -3584,20 +3673,23 @@ private:
     header.sliding_window = snapshot.window_class.sliding_window;
     header.num_layers = snapshot.window_class.num_layers;
     header.max_context = snapshot.window_class.max_context;
+    header.plane_type = snapshot.IsF16() ? 1u : 0u;
     header.rows_checksum = snapshot.window_class.rows_checksum;
     header.position = snapshot.position;
     header.frontier_count = snapshot.frontier_logits.size();
-    header.plane_elements = snapshot.k_plane.size();
+    header.plane_elements =
+        snapshot.IsF16() ? snapshot.k_plane_f16.size() : snapshot.k_plane.size();
     return header;
   }
-  // The fp32 planes are the only KV state a snapshot carries. The f16 twins
-  // are opt-in and not captured, so refuse rather than restore a partial KV.
+  // The snapshot's KV plane type must match the restoring state's arena:
+  // fp32 debug snapshots restore into fp32 states, f16 snapshots into f16
+  // states (8.12). A mismatch means the arena was reconfigured between
+  // capture and restore — refuse rather than restore a partial KV.
   static void RequireFlintSnapshotLayout(const FlintTextRunnerState& flint) {
-    if (flint.buffers().k_cache_f16 != nullptr ||
-        flint.buffers().v_cache_f16 != nullptr) {
+    const auto& buffers = flint.buffers();
+    if ((buffers.k_cache_f16 != nullptr) == (buffers.k_cache != nullptr)) {
       throw std::logic_error(
-          "flint snapshots do not capture the f16 KV twins "
-          "(GUFO_FLINT_KV_F16); disable them to use the RAM cache");
+          "flint arena has no KV plane type (internal error)");
     }
   }
 

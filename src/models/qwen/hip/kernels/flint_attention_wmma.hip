@@ -155,11 +155,41 @@ __device__ __forceinline__ uint4 FPack8Lo(const float* p) {
   return cvt.u;
 }
 
+// f16-KV plane (8.12): the plane already stores rn(fp32) halves, so the hi
+// term is a straight 16-byte load and the residual term is exactly zero —
+// the two-WMMA accumulation structure is unchanged, the lo product adds 0.
+__device__ __forceinline__ uint4 FPack8Half(const __half* p) {
+  return *reinterpret_cast<const uint4*>(p);
+}
+
+__device__ __forceinline__ uint4 FPack8LoHalf(const __half*) {
+  return make_uint4(0u, 0u, 0u, 0u);
+}
+
+template <typename KVT>
+__device__ __forceinline__ uint4 FPackKv8(const KVT* p) {
+  if constexpr (std::is_same_v<KVT, float>) {
+    return FPack8(p);
+  } else {
+    return FPack8Half(p);
+  }
+}
+
+template <typename KVT>
+__device__ __forceinline__ uint4 FPackKv8Lo(const KVT* p) {
+  if constexpr (std::is_same_v<KVT, float>) {
+    return FPack8Lo(p);
+  } else {
+    return FPack8LoHalf(p);
+  }
+}
+
 }  // namespace
 
+template <typename KVT>
 __global__ void __launch_bounds__(256, 2) FlintWmmaCausalAttention(
-    const float* __restrict__ q, const float* __restrict__ k_cache,
-    const float* __restrict__ v_cache, float* __restrict__ out_context,
+    const float* __restrict__ q, const KVT* __restrict__ k_cache,
+    const KVT* __restrict__ v_cache, float* __restrict__ out_context,
     std::uint32_t layer_idx, std::size_t layer_base, std::uint32_t start_pos,
     std::size_t batch_size, std::uint32_t max_context,
     detail::FlintKernelPolicy policy) {
@@ -260,15 +290,28 @@ __global__ void __launch_bounds__(256, 2) FlintWmmaCausalAttention(
   constexpr std::uint32_t kVRegs = kFVRegs;
   const std::uint32_t v_key = lane % kFKeys;
   const std::uint32_t v_slice = (tid / kFKeys) * (kVRegs * 8);
-  // Flint's fp32 KV plane is head-major: [layer][kv_head][pos][dim] —
-  // positions are contiguous within a (layer, kv_head) plane.
-  constexpr std::size_t kv_stride = kFHeadDim;
+  // KV plane addressing (8.12): fp32 planes are head-major
+  // [layer][kv_head][pos][dim]; f16 planes are token-major
+  // [layer][pos][kv_head][dim] — the layout the KV-write kernels produce
+  // (detail::FlintKvOffset). Per-layer element counts are identical, so
+  // layer_base serves both. Positions stay contiguous within a
+  // (layer, kv_head) head slice in both layouts, so the vectorised
+  // fragment loads keep their shape; only the row stride and the base
+  // change.
+  std::size_t head_offset;
+  std::size_t row_stride;
   const std::uint32_t kv_rows =
       policy.kv_rows != 0
           ? (policy.kv_rows < max_context ? policy.kv_rows : max_context)
           : max_context;
-  const std::size_t head_offset =
-      layer_base + static_cast<std::size_t>(kv_head) * kv_rows * kFHeadDim;
+  if constexpr (std::is_same_v<KVT, float>) {
+    head_offset =
+        layer_base + static_cast<std::size_t>(kv_head) * kv_rows * kFHeadDim;
+    row_stride = kFHeadDim;
+  } else {
+    head_offset = layer_base + static_cast<std::size_t>(kv_head) * kFHeadDim;
+    row_stride = static_cast<std::size_t>(kFKvHeads) * kFHeadDim;
+  }
   const auto* v_base = v_cache + head_offset + v_slice;
   const auto* k_base = k_cache + head_offset;
 
@@ -276,11 +319,11 @@ __global__ void __launch_bounds__(256, 2) FlintWmmaCausalAttention(
     const std::uint32_t key_position = key_start + v_key;
     const auto* src =
         v_base + (detail::FlintKvRow(key_position, policy.kv_rows, max_context) *
-                  kv_stride);
+                  row_stride);
     const bool live = key_position < context_end;
 #pragma unroll
     for (std::uint32_t j = 0; j < kVRegs; ++j) {
-      dst[j] = live ? FPack8(src + (j * 8)) : make_uint4(0u, 0u, 0u, 0u);
+      dst[j] = live ? FPackKv8(src + (j * 8)) : make_uint4(0u, 0u, 0u, 0u);
     }
   };
   const auto load_k = [&](std::uint32_t key_start, uint4* dst,
@@ -293,10 +336,10 @@ __global__ void __launch_bounds__(256, 2) FlintWmmaCausalAttention(
       const bool live = key_position < context_end;
       const std::size_t row_off =
           detail::FlintKvRow(key_position, policy.kv_rows, max_context) *
-          kv_stride;
-      dst[n] = live ? FPack8(k_base + row_off + d8)
+          row_stride;
+      dst[n] = live ? FPackKv8(k_base + row_off + d8)
                     : make_uint4(0u, 0u, 0u, 0u);
-      dst_lo[n] = live ? FPack8Lo(k_base + row_off + d8)
+      dst_lo[n] = live ? FPackKv8Lo(k_base + row_off + d8)
                        : make_uint4(0u, 0u, 0u, 0u);
     }
   };
@@ -542,10 +585,13 @@ __global__ void __launch_bounds__(256, 2) FlintWmmaCausalAttention(
 
 bool LaunchFlintWmmaAttention(
     const float* q, const float* k_cache, const float* v_cache,
-    float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
-    std::size_t batch_size, std::uint32_t max_context, hipStream_t stream,
+    const void* k_cache_f16, const void* v_cache_f16, float* out_context,
+    std::uint32_t layer_idx, std::uint32_t start_pos, std::size_t batch_size,
+    std::uint32_t max_context, hipStream_t stream,
     const detail::FlintKernelPolicy* policy, std::size_t layer_base) {
-  if (batch_size == 0 || k_cache == nullptr || v_cache == nullptr) {
+  const bool use_f16 = k_cache_f16 != nullptr && v_cache_f16 != nullptr;
+  const bool use_f32 = !use_f16 && k_cache != nullptr && v_cache != nullptr;
+  if (batch_size == 0 || (!use_f16 && !use_f32)) {
     return false;
   }
   if (policy == nullptr) {
@@ -563,9 +609,16 @@ bool LaunchFlintWmmaAttention(
   const dim3 grid((static_cast<unsigned>(batch_size) + kFQueryRows - 1) /
                       kFQueryRows,
                   kFKvHeads * (kFGqa / kFWmmaHeads));
-  FlintWmmaCausalAttention<<<grid, 256, 0, stream>>>(
-      q, k_cache, v_cache, out_context, layer_idx, base, start_pos, batch_size,
-      max_context, *policy);
+  if (use_f16) {
+    FlintWmmaCausalAttention<__half><<<grid, 256, 0, stream>>>(
+        q, static_cast<const __half*>(k_cache_f16),
+        static_cast<const __half*>(v_cache_f16), out_context, layer_idx, base,
+        start_pos, batch_size, max_context, *policy);
+  } else {
+    FlintWmmaCausalAttention<float><<<grid, 256, 0, stream>>>(
+        q, k_cache, v_cache, out_context, layer_idx, base, start_pos,
+        batch_size, max_context, *policy);
+  }
   return true;
 }
 

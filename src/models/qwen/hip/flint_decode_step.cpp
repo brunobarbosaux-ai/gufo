@@ -410,7 +410,10 @@ void ResolveDecodeTimings(FlintDecodeTimings& timings,
   if (env != nullptr && std::string_view(env) == "0") {
     return false;
   }
-  if (b.k_cache == nullptr || b.v_cache == nullptr ||
+  const bool has_kv_plane =
+      (b.k_cache != nullptr && b.v_cache != nullptr) ||
+      (b.k_cache_f16 != nullptr && b.v_cache_f16 != nullptr);
+  if (!has_kv_plane ||
       b.d_out_token == nullptr || b.expert_weights_full == nullptr ||
       b.act_moe == nullptr || b.expert_job_list == nullptr ||
       b.moe_partials == nullptr) {
@@ -489,140 +492,6 @@ void ExecuteFlintDecodeStep(const models::FlintModelWeights& weights,
                             FlintDecodeGraphState* graph) {
   const auto& config = weights.config;
   const std::size_t hidden_size = config.hidden_size;
-
-  // KV-plane debug hash (f16-KV bring-up): FNV-1a over layer 0's logical
-  // rows [0, min(pos+1, 64)) in BOTH planes after the step. Print when
-  // GUFO_FLINT_KV_DEBUG=1 — cross-request diffs expose stale/divergent
-  // cache content directly.
-  static const bool kv_debug = [] {
-    const char* v = std::getenv("GUFO_FLINT_KV_DEBUG");
-    return v != nullptr && v[0] == '1';
-  }();
-  auto kv_hash = [](const void* data, std::size_t bytes) {
-    const auto* p = static_cast<const std::uint8_t*>(data);
-    std::uint32_t h = 2166136261u;
-    for (std::size_t i = 0; i < bytes; ++i) {
-      h = (h ^ p[i]) * 16777619u;
-    }
-    return h;
-  };
-  if (kv_debug) {
-    // The instrument reads with hipMemcpy (legacy NULL stream); the arena
-    // stream is a blocking stream so the copies serialize after it — but
-    // only if we sync first: queued (not yet scheduled) work would otherwise
-    // let the copies run BEFORE the step's kernels land (the night-3
-    // "frozen zeros" readings were exactly this lag, void).
-    HIP_CHECK(hipStreamSynchronize(b.stream));
-    // Cross-request probe: rows [0, pos) — every row in that window was
-    // written by THIS request (prefill rows [0, prompt) + decode rows
-    // [prompt, pos)), so for identical requests the per-step hash sequences
-    // must match bit-exactly. (The old [pos-63, pos] window mixed in the
-    // not-yet-rewritten tail — stale rows from the previous request — and
-    // could not be compared across runs.)
-    const std::uint32_t lo = 0;
-    const std::uint32_t n = pos;
-    const std::size_t kv_width =
-        static_cast<std::size_t>(config.num_key_value_heads) *
-        config.head_dim;
-    // F-I2 ring: layer 0's plane base and row count (windowed layers wrap).
-    const std::size_t layer0_base = b.kv_layer_base[0];
-    const std::uint32_t layer0_rows = b.kv_layer_rows[0];
-    const bool layer0_windowed = layer0_rows != b.max_context;
-    const auto kv_row = [&](std::uint32_t p_abs) {
-      return layer0_windowed ? (p_abs % layer0_rows) : p_abs;
-    };
-    std::vector<float> f32_rows(n * kv_width);
-    std::vector<std::uint16_t> f16_rows(n * kv_width);
-    for (std::uint32_t kv_h = 0; kv_h < config.num_key_value_heads;
-         ++kv_h) {
-      for (std::uint32_t p = 0; p < n; ++p) {
-        const std::uint32_t p_abs = lo + p;
-        const std::size_t f32_off =
-            layer0_base +
-            (static_cast<std::size_t>(kv_h) * layer0_rows + kv_row(p_abs)) *
-                config.head_dim;
-        const std::size_t f16_off =
-            layer0_base + static_cast<std::size_t>(kv_row(p_abs)) * kv_width +
-            static_cast<std::size_t>(kv_h) * config.head_dim;
-        HIP_CHECK(hipMemcpy(
-            f32_rows.data() + static_cast<std::size_t>(p) * kv_width +
-                static_cast<std::size_t>(kv_h) * config.head_dim,
-            b.k_cache + f32_off, config.head_dim * sizeof(float),
-            hipMemcpyDeviceToHost));
-        if (b.k_cache_f16 != nullptr) {
-          HIP_CHECK(hipMemcpy(
-              f16_rows.data() + static_cast<std::size_t>(p) * kv_width +
-                  static_cast<std::size_t>(kv_h) * config.head_dim,
-              b.k_cache_f16 + f16_off, config.head_dim * sizeof(std::uint16_t),
-              hipMemcpyDeviceToHost));
-        }
-      }
-    }
-    std::uint32_t f32_h = 0;
-    for (const float v : f32_rows) {
-      f32_h = kv_hash(&v, sizeof(v)) ^ (f32_h << 1);
-    }
-    std::uint32_t f16_h = 0;
-    for (const auto v : f16_rows) {
-      f16_h = kv_hash(&v, sizeof(v)) ^ (f16_h << 1);
-    }
-    // V plane, same rows.
-    std::vector<float> v32_rows(n * kv_width);
-    for (std::uint32_t kv_h = 0; kv_h < config.num_key_value_heads;
-         ++kv_h) {
-      for (std::uint32_t p = 0; p < n; ++p) {
-        const std::uint32_t p_abs = lo + p;
-        const std::size_t f32_off =
-            layer0_base +
-            (static_cast<std::size_t>(kv_h) * layer0_rows + kv_row(p_abs)) *
-                config.head_dim;
-        HIP_CHECK(hipMemcpy(
-            v32_rows.data() + static_cast<std::size_t>(p) * kv_width +
-                static_cast<std::size_t>(kv_h) * config.head_dim,
-            b.v_cache + f32_off, config.head_dim * sizeof(float),
-            hipMemcpyDeviceToHost));
-      }
-    }
-    std::uint32_t v32_h = 0;
-    for (const float v : v32_rows) {
-      v32_h = kv_hash(&v, sizeof(v)) ^ (v32_h << 1);
-    }
-    static const void* prev_k = nullptr;
-    std::uint32_t ctl[2] = {};
-    if (graph != nullptr && graph->d_control != nullptr) {
-      HIP_CHECK(hipMemcpy(ctl, graph->d_control, sizeof(ctl),
-                          hipMemcpyDeviceToHost));
-    }
-    // Previous-step final hidden + logits hashes: b.hidden/b.logits still
-    // hold the last step's outputs at this point (the step hasn't run).
-    // Cross-run diffs quantify device-side numeric noise directly.
-    std::uint32_t hid_h = 0;
-    std::uint32_t lg_h = 0;
-    {
-      std::vector<float> buf(hidden_size);
-      HIP_CHECK(hipMemcpy(buf.data(), b.hidden,
-                          hidden_size * sizeof(float),
-                          hipMemcpyDeviceToHost));
-      for (const float v : buf) {
-        hid_h = kv_hash(&v, sizeof(v)) ^ (hid_h << 1);
-      }
-      std::vector<float> lg(config.vocab_size);
-      HIP_CHECK(hipMemcpy(lg.data(), b.logits,
-                          config.vocab_size * sizeof(float),
-                          hipMemcpyDeviceToHost));
-      for (const float v : lg) {
-        lg_h = kv_hash(&v, sizeof(v)) ^ (lg_h << 1);
-      }
-    }
-    std::fprintf(stderr,
-                 "kvdbg pos=%u ctl=[%u,%u] kc=%p k16c=%p same=%d "
-                 "k32=%08x k16=%08x v32=%08x H=%08x LG=%08x\n",
-                 pos, ctl[0], ctl[1], static_cast<const void*>(b.k_cache),
-                 static_cast<const void*>(b.k_cache_f16),
-                 prev_k == static_cast<const void*>(b.k_cache), f32_h,
-                 f16_h, v32_h, hid_h, lg_h);
-    prev_k = b.k_cache;
-  }
 
   // Graph mode (3.1): eligibility is decided once; one exec per tail
   // variant is captured lazily on its first step; every step (including

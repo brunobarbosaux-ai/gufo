@@ -218,13 +218,15 @@ void FlintKeyCountMaxInto_wmma(unsigned int* acc, std::size_t layers,
 /// Flint-shaped WMMA prefill attention (32/4/128 + sinks + window), the
 /// 2.6 flash route: per-head blocks spanning 32 queries with K/V reuse,
 /// online softmax, fixed 16-key tile order (G6 split-invariant). K/V come
-/// from flint's fp32 KV plane (head-major) and are converted to f16
-/// fragments at load — the same quantize trade the qwen WMMA path makes.
-/// Returns false when the caller should use the scalar batched kernel.
+/// from the live KV plane — fp32 head-major, or f16 token-major when the
+/// f16 pointers are set (8.12) — and are staged to f16 fragments at load
+/// (the f16 plane loads directly; the fp32 plane converts). Returns false
+/// when the caller should use the scalar batched kernel.
 bool LaunchFlintWmmaAttention(
     const float* q, const float* k_cache, const float* v_cache,
-    float* out_context, std::uint32_t layer_idx, std::uint32_t start_pos,
-    std::size_t batch_size, std::uint32_t max_context, hipStream_t stream,
+    const void* k_cache_f16, const void* v_cache_f16, float* out_context,
+    std::uint32_t layer_idx, std::uint32_t start_pos, std::size_t batch_size,
+    std::uint32_t max_context, hipStream_t stream,
     const detail::FlintKernelPolicy* policy,
     std::size_t layer_base = kUniformKvBase);
 

@@ -506,6 +506,10 @@ __global__ void CausalSoftmaxKernel(float* __restrict__ scores,
     __syncthreads();
   }
   const float inverse_sum = 1.0F / (scratch[0] + 1e-9F);
+  // Barrier before the read of scratch[0] lands in every thread's register
+  // (the reduce loop's last write must be visible to all threads; the fp32
+  // twin carries the same barrier).
+  __syncthreads();
 
   for (std::size_t key = tid; key < visible; key += blockDim.x) {
     column[key] *= inverse_sum;

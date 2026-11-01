@@ -51,10 +51,10 @@ __global__ void WriteKVCacheKernel(
     const std::size_t f16_offset = FlintKvOffset<__half>(
         layer_base, kv_h, pos, rows, max_context, num_kv_heads, head_dim);
     if (k_cache_f16 != nullptr) {
-      k_cache_f16[f16_offset] = __float2half_rn(key);
+      k_cache_f16[f16_offset + tid] = __float2half_rn(key);
     }
     if (v_cache_f16 != nullptr) {
-      v_cache_f16[f16_offset] = __float2half_rn(val);
+      v_cache_f16[f16_offset + tid] = __float2half_rn(val);
     }
   }
 }
@@ -296,6 +296,11 @@ __global__ void AttentionHalfKernel(
     __syncthreads();
   }
   const float inverse_sum = 1.0F / (scratch[0] + 1e-9F);
+  // Barrier before the read of scratch[0] lands in every thread's register:
+  // the reduce loop's last write must be visible to all threads (the fp32
+  // twin carries the same barrier; its absence here made the f16 kernel
+  // non-deterministic — every logit jittered, argmax stable).
+  __syncthreads();
   for (std::size_t position = tid; position < span; position += blockDim.x) {
     scores[position] *= inverse_sum;
   }
