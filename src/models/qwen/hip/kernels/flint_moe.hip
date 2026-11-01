@@ -233,6 +233,37 @@ __device__ inline float Q6KBlockDotLane(const Q6KBlock& blk,
   return acc;
 }
 
+// Q5_K lane decode (8.4d step 2): lane `lane` owns elements {lane, lane+32,
+// ..., lane+224} of one 256-wide block — one element per 32-wide sub-block
+// (sis 0..7), so a warp covers the block with each lane reading one qs byte
+// per 64-element pair plus one shared qh byte. Element values mirror
+// Q5KValue exactly (q = low nibble of qs[gg*32+lane] with the sis-th qh bit
+// folded in; (sc, m) from GetQKScaleMin(sis)). The min term is kept as a
+// second accumulator (Σ m·x) so the caller applies the block's d/dmin per
+// row-matrix as d·Σ(sc·q·x) − dmin·Σ(m·x); identical up to fp32 summation
+// order vs the generic sub16 route, which factors the min per 16 elements.
+__device__ inline float2 Q5KBlockDotLane(const Q5KBlock& blk,
+                                         const float* __restrict__ xb,
+                                         std::size_t lane) noexcept {
+  float pos = 0.0F;  // Σ sc·q·x over this lane's elements
+  float neg = 0.0F;  // Σ m·x over this lane's elements
+  const std::uint8_t qhb = blk.qh[lane];
+#pragma unroll
+  for (int sis = 0; sis < 8; ++sis) {
+    const std::uint8_t qb = blk.qs[(sis >> 1) * 32 + lane];
+    const std::uint8_t quant = static_cast<std::uint8_t>(
+        ((sis & 1) == 0 ? (qb & 0x0FU) : (qb >> 4U)) +
+        (((qhb >> sis) & 1U) ? 16U : 0U));
+    std::uint8_t sc = 0;
+    std::uint8_t m = 0;
+    GetQKScaleMin(static_cast<std::size_t>(sis), blk.scales, sc, m);
+    const float xv = xb[sis * 32 + lane];
+    pos += static_cast<float>(sc) * static_cast<float>(quant) * xv;
+    neg += static_cast<float>(m) * xv;
+  }
+  return make_float2(pos, neg);
+}
+
 __global__ void __launch_bounds__(kMoEWavesPerBlock * 32, 4)
     FlintFusedMoESwiGLUKernel(
         const void* __restrict__ gate_stack, const void* __restrict__ up_stack,
@@ -484,6 +515,51 @@ __global__ void __launch_bounds__(kMoEWavesPerBlock * 32, 4)
     return;
   }
 
+  if (gt == core::GgmlType::kQ5_K && ut == core::GgmlType::kQ5_K &&
+      hidden % kQ5KBlockSize == 0) {
+    // Q5_K 2-row loop (8.4d): same shape as the Q6_K path — one warp covers
+    // a whole 256-wide block per pass, each lane owning 8 elements (one per
+    // 32-wide sub-block), x read once per row-matrix. The per-sub-block min
+    // term is carried as the lane's second accumulator and folded with the
+    // block's d/dmin here, so element values match Q5KValue exactly.
+    const std::size_t blocks = hidden / kQ5KBlockSize;
+    const auto* g_blocks = static_cast<const Q5KBlock*>(gate);
+    const auto* u_blocks = static_cast<const Q5KBlock*>(up);
+    float sum_g0 = 0.0F, sum_u0 = 0.0F, sum_g1 = 0.0F, sum_u1 = 0.0F;
+    for (std::size_t b = 0; b < blocks; ++b) {
+      const float* xb = x + (b * kQ5KBlockSize);
+      const Q5KBlock& gb0 = g_blocks[(r0 * blocks) + b];
+      const Q5KBlock& ub0 = u_blocks[(r0 * blocks) + b];
+      const float2 g0ab = Q5KBlockDotLane(gb0, xb, lane);
+      const float2 u0ab = Q5KBlockDotLane(ub0, xb, lane);
+      sum_g0 += __half2float(gb0.d) * g0ab.x - __half2float(gb0.dmin) * g0ab.y;
+      sum_u0 += __half2float(ub0.d) * u0ab.x - __half2float(ub0.dmin) * u0ab.y;
+      if (has_r1) {
+        const Q5KBlock& gb1 = g_blocks[((r0 + 1) * blocks) + b];
+        const Q5KBlock& ub1 = u_blocks[((r0 + 1) * blocks) + b];
+        const float2 g1ab = Q5KBlockDotLane(gb1, xb, lane);
+        const float2 u1ab = Q5KBlockDotLane(ub1, xb, lane);
+        sum_g1 +=
+            __half2float(gb1.d) * g1ab.x - __half2float(gb1.dmin) * g1ab.y;
+        sum_u1 +=
+            __half2float(ub1.d) * u1ab.x - __half2float(ub1.dmin) * u1ab.y;
+      }
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+      sum_g0 += __shfl_xor(sum_g0, off);
+      sum_u0 += __shfl_xor(sum_u0, off);
+      sum_g1 += __shfl_xor(sum_g1, off);
+      sum_u1 += __shfl_xor(sum_u1, off);
+    }
+    if (lane == 0) {
+      act_e[r0] = (sum_g0 / (1.0F + expf(-sum_g0))) * sum_u0;
+      if (has_r1) {
+        act_e[r0 + 1] = (sum_g1 / (1.0F + expf(-sum_g1))) * sum_u1;
+      }
+    }
+    return;
+  }
+
   const float g0 = QuantWarpBlockDot(gt, gate, r0, x, hidden, lane, 0, 1);
   const float u0 = QuantWarpBlockDot(ut, up, r0, x, hidden, lane, 0, 1);
   float g1 = 0.0F, u1 = 0.0F;
@@ -644,6 +720,39 @@ __global__ void __launch_bounds__(kMoEWavesPerBlock * 32, 4)
           acc1 += s_iq4_lut_d[code] * as[j];
         }
         sum1 += dscale1 * acc1;
+      }
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+      sum0 += __shfl_xor(sum0, off);
+      sum1 += __shfl_xor(sum1, off);
+    }
+    if (lane == 0) {
+      out_rows[r0] = w * sum0;
+      if (has_r1) {
+        out_rows[r0 + 1] = w * sum1;
+      }
+    }
+    return;
+  }
+
+  if (dt == core::GgmlType::kQ5_K && ff % kQ5KBlockSize == 0) {
+    // Q5_K 2-row down loop (8.4d): same shape as the SwiGLU Q5_K path — one
+    // warp covers a whole 256-wide block per pass, each lane owning 8
+    // elements. The epilogue writes this job slot's disjoint partials row
+    // (deterministic contract, 3.6); FlintFusedMoEReduceKernel sums the
+    // slots in job order.
+    const std::size_t blocks = ff / kQ5KBlockSize;
+    const auto* d_blocks = static_cast<const Q5KBlock*>(down);
+    float sum0 = 0.0F, sum1 = 0.0F;
+    for (std::size_t b = 0; b < blocks; ++b) {
+      const float* ab = act_e + (b * kQ5KBlockSize);
+      const Q5KBlock& d0b = d_blocks[(r0 * blocks) + b];
+      const float2 a0 = Q5KBlockDotLane(d0b, ab, lane);
+      sum0 += __half2float(d0b.d) * a0.x - __half2float(d0b.dmin) * a0.y;
+      if (has_r1) {
+        const Q5KBlock& d1b = d_blocks[((r0 + 1) * blocks) + b];
+        const float2 a1 = Q5KBlockDotLane(d1b, ab, lane);
+        sum1 += __half2float(d1b.d) * a1.x - __half2float(d1b.dmin) * a1.y;
       }
     }
     for (int off = 16; off > 0; off >>= 1) {
