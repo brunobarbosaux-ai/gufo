@@ -28,6 +28,11 @@ namespace {
 
 constexpr float kFlintRmsEps = 1e-6F;
 constexpr std::size_t kMaxSelectedExperts = 8;
+/// 8.13: minimum context that takes the split-KV decode route. Below this the
+/// kernel has fewer keys than chunks and the per-layer launch cost dominates;
+/// the online-tile ladder handles those depths. The split-KV scratch is sized
+/// from max_context, so any gate value is safe.
+constexpr std::uint32_t kFlintSplitKvMinContext = 2048;
 
 /// Device-side twin of the CPU ExpertSlab: one expert's contiguous slab
 /// inside a 3D stack tensor, offset by encoded bytes (block-aligned).
@@ -180,13 +185,14 @@ void RunFlintLayer(const models::FlintModelWeights& weights,
     const char* v = std::getenv("GUFO_FLINT_ATTN_SPLITKV");
     return v == nullptr || v[0] != '0';
   }();
-  // Both layer classes route here: the launcher picks the 64-key window chunk
-  // for windowed layers (span bounded by the 513 window) and the 256-key
-  // global chunk otherwise, so the windowed layers get the same block-split
-  // KV traffic reduction as the global ones.
+  // 8.13: the fork-geometry kernel splits on the visible span, so it is
+  // correct and profitable at shallow depth too. The old chunked GQA kernel
+  // kept its scratch sized for the whole max_context, which made it a
+  // long-context-only route; the fork kernel needs no such gate. Below 4096
+  // context we now also split (num_chunks from max_context, small).
   const bool use_splitkv =
       splitkv_flag && b.attn_splitkv_scratch != nullptr &&
-      b.max_context > 4096 &&
+      b.max_context > kFlintSplitKvMinContext &&
       config.num_attention_heads == 8 * config.num_key_value_heads &&
       config.head_dim == 128;
   if (d_control != nullptr) {

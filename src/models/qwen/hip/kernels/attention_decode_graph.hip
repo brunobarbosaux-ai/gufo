@@ -729,6 +729,241 @@ __global__ void __launch_bounds__(256) FlintDecodeSplitKvGqaKernel(
   }
 }
 
+/// Fork-geometry split-KV GQA decode attention (8.13). Transplanted from
+/// mikealanni/gufo `AttentionSliceKernel`/`AttentionMergeKernel` through our
+/// contracts (deterministic partials, fixed-order reduce, no float atomics):
+///
+/// - one block per (kv head, split, token), (heads/kv_heads)*32 threads;
+/// - **one warp per query head** of the GQA group, so the softmax max/sum are
+///   warp shuffles instead of a single-lane serial scan;
+/// - a **lane owns one key** in the score pass: the full (kDim) dot comes from
+///   the LDS K tile with a 4-deep unrolled half2 read, rather than our old
+///   layout where a lane owned kPerLane output dims and re-read q_reg for
+///   every key;
+/// - in the PV pass a lane owns kPerLane output dims and folds all 32 keys of
+///   the sub-tile with `__shfl`, so the V tile is read once per lane.
+///
+/// Arithmetic: per-tile online softmax in the same order as the fork — tile
+/// max, alpha = exp(m_old - m_new), p = exp(s - m_new), psum, then the PV FMA.
+/// The sink joins split 0 only, exactly as our existing split-KV partials do,
+/// so the fixed-order merge kernel is unchanged.
+constexpr std::uint32_t kFlintForkKeyTile = 32;
+
+template <typename KVT = float, std::uint32_t kDim = 128,
+          std::uint32_t kGroup = 8, std::uint32_t kLanes = 32>
+__global__ void __launch_bounds__(kGroup * kLanes)
+    FlintDecodeSplitKvForkKernel(
+        const float* __restrict__ q, const KVT* __restrict__ k_cache,
+        const KVT* __restrict__ v_cache, float* __restrict__ scratch,
+        std::uint32_t layer_idx, std::size_t layer_base,
+        const std::uint32_t* __restrict__ d_pos, std::uint32_t max_context,
+        std::uint32_t num_heads, std::uint32_t num_kv_heads,
+        std::uint32_t head_dim, detail::FlintKernelPolicy policy,
+        std::uint32_t splits) {
+  constexpr std::uint32_t kPerLane = kDim / kLanes;
+  constexpr std::uint32_t kTile = kFlintForkKeyTile;
+  constexpr std::uint32_t kThreads = kGroup * kLanes;
+
+  const std::uint32_t kv_h = blockIdx.x;
+  const std::uint32_t split = blockIdx.y;
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t hg = tid / kLanes;   // query head within the group
+  const std::uint32_t lane = tid % kLanes; // one key per lane
+  const std::uint32_t h = kv_h * kGroup + hg;
+
+  const std::uint32_t pos = *d_pos;
+  const std::size_t seq_len = static_cast<std::size_t>(pos) + 1;
+  const std::size_t p_begin =
+      (policy.window != 0 && seq_len > policy.window)
+          ? seq_len - policy.window
+          : 0;
+  // Split the visible span, not max_context: at shallow depth this keeps the
+  // grid populated (the fork does the same — it always splits).
+  const std::size_t span = seq_len - p_begin;
+  if (blockIdx.x == 0 && blockIdx.y == 0 && tid == 0) {
+    detail::FlintKeyCountAdd(layer_idx, static_cast<std::uint32_t>(span));
+  }
+  const std::size_t chunk = (span + splits - 1) / splits;
+  const std::size_t chunk_begin = p_begin + split * chunk;
+
+  constexpr std::size_t kRecord = kDim + 2;
+  float* record =
+      scratch + ((static_cast<std::size_t>(split) * num_heads) + h) * kRecord;
+  if (chunk_begin >= seq_len) {
+    if (lane == 0) {
+      record[0] = -INFINITY;
+      record[1] = 0.0F;
+    }
+#pragma unroll
+    for (std::uint32_t k = 0; k < kPerLane; ++k) {
+      record[2 + lane + (kLanes * k)] = 0.0F;
+    }
+    return;
+  }
+  const std::size_t chunk_end = std::min(chunk_begin + chunk, seq_len);
+
+  const bool has_sink = policy.sinks != nullptr;
+  const float sink = has_sink ? policy.sinks[h] : 0.0F;
+  const bool owns_sink = has_sink && split == 0;
+  const float scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+
+  // LDS layout (8.13 iteration 3): K/V tiles are staged in the cache's own
+  // element type. For the f16 planes (the default post-8.12) that halves the
+  // LDS bytes and lets the stage run as uint4 vector loads, exactly like the
+  // fork (`k_s[64][130]` halves, "odd word stride"). K rows are padded to an
+  // odd word stride — 130 halves = 65 words, 129 floats — so lane-owns-key
+  // reads hit bank {(L*stride + d) mod 32}, conflict-free. The unpadded
+  // 128-element stride is exactly the 32-bank period and turned every
+  // score-pass load into a 32-way conflict (8.13 iteration 1: -11% @32k).
+  // V stays unpadded: the PV pass reads dims lane + 32k, already coalesced.
+  // Staging f16 -> f16 LDS is lossless (values identical to converting on
+  // load), so f16-path numerics do not change; the fp32 debug instantiation
+  // keeps fp32 LDS and the same padded-row trick.
+  constexpr bool kF16Lds = std::is_same_v<KVT, __half>;
+  constexpr std::uint32_t kKStride = kF16Lds ? kDim + 2 : kDim + 1;
+  __shared__ KVT s_k[kTile * kKStride];
+  __shared__ KVT s_v[kTile * kDim];
+  // One query row per warp (each warp is one query head of the GQA group).
+  __shared__ float s_q[kGroup * kDim];
+
+  const float* q_h = q + static_cast<std::size_t>(h) * kDim;
+  // One warp per query head: stage the row once, then every lane reads all
+  // kDim dims of it for its own key (lane owns a key, not a dim).
+  float* q_row = s_q + hg * kDim;
+  for (std::uint32_t d = lane; d < kDim; d += kLanes) {
+    q_row[d] = q_h[d];
+  }
+  float o_reg[kPerLane] = {};
+  float m = owns_sink ? sink : -INFINITY;
+  float l = owns_sink ? 1.0F : 0.0F;
+  __syncwarp();
+
+  for (std::size_t t = chunk_begin; t < chunk_end; t += kTile) {
+    const std::uint32_t n =
+        static_cast<std::uint32_t>(std::min<std::size_t>(kTile, chunk_end - t));
+
+    // Stage K and V sub-tiles once for all eight query heads. On the f16
+    // planes the stage runs as uint4 loads (8 halves) straight into LDS, as
+    // in the fork's AttentionSliceKernel.
+    if constexpr (kF16Lds) {
+      constexpr std::uint32_t kVec = kDim / 8; // 8 halves per uint4
+      for (std::uint32_t i = tid; i < n * kVec; i += kThreads) {
+        const std::size_t j = i / kVec;
+        const std::uint32_t c = i % kVec;
+        const std::size_t offset =
+            FlintKvOffset<KVT>(layer_base, kv_h, t + j, policy.kv_rows,
+                               max_context, num_kv_heads, head_dim) +
+            c * 8;
+        const uint4 kv = *reinterpret_cast<const uint4*>(k_cache + offset);
+        const uint4 vv = *reinterpret_cast<const uint4*>(v_cache + offset);
+        auto* kd = reinterpret_cast<unsigned*>(s_k + j * kKStride + c * 8);
+        auto* vd = reinterpret_cast<unsigned*>(s_v + j * kDim + c * 8);
+        kd[0] = kv.x;
+        kd[1] = kv.y;
+        kd[2] = kv.z;
+        kd[3] = kv.w;
+        vd[0] = vv.x;
+        vd[1] = vv.y;
+        vd[2] = vv.z;
+        vd[3] = vv.w;
+      }
+    } else {
+      for (std::size_t i = tid; i < n * kDim; i += kThreads) {
+        const std::size_t j = i / kDim;
+        const std::size_t d = i % kDim;
+        const std::size_t offset =
+            FlintKvOffset<KVT>(layer_base, kv_h, t + j, policy.kv_rows,
+                               max_context, num_kv_heads, head_dim) +
+            d;
+        s_k[j * kKStride + d] = FlintKvLoad(k_cache + offset);
+        s_v[i] = FlintKvLoad(v_cache + offset);
+      }
+    }
+    __syncthreads();
+
+    // Score pass: this lane owns key `lane` (when it is live). The full dot
+    // runs over all kDim dims — the lane reads the whole K row and the whole
+    // (LDS-staged) Q row, which is what makes the layout profitable: no
+    // per-key re-read of a private q register bank.
+    float s = -INFINITY;
+    if (lane < n) {
+      float dot = 0.0F;
+      if constexpr (kF16Lds) {
+        // Word loads (2 halves each): lane L reads dword L*65 + i — banks
+        // {(L + i) mod 32}, conflict-free; half the load instructions.
+        const unsigned* kr = reinterpret_cast<const unsigned*>(
+            s_k + static_cast<std::size_t>(lane) * kKStride);
+#pragma unroll
+        for (std::uint32_t i = 0; i < kDim / 2; ++i) {
+          const unsigned w = kr[i];
+          dot += q_row[2 * i] * __half2float(__ushort_as_half(
+                     static_cast<unsigned short>(w & 0xffffU)));
+          dot += q_row[2 * i + 1] *
+                 __half2float(__ushort_as_half(static_cast<unsigned short>(
+                     (w >> 16) & 0xffffU)));
+        }
+      } else {
+        const float* kr = s_k + static_cast<std::size_t>(lane) * kKStride;
+#pragma unroll
+        for (std::uint32_t d = 0; d < kDim; ++d) {
+          dot += q_row[d] * kr[d];
+        }
+      }
+      s = dot * scale;
+    }
+
+    // Warp-shuffle softmax: max, then rescale, then the p values and their
+    // sum. The warp is one query head, so all of this stays in registers.
+    float tile_max = s;
+    for (int off = 16; off > 0; off >>= 1) {
+      tile_max = fmaxf(tile_max, __shfl_xor(tile_max, off));
+    }
+    const float m_new = fmaxf(m, tile_max);
+    const float p = lane < n ? expf(s - m_new) : 0.0F;
+    float psum = p;
+    for (int off = 16; off > 0; off >>= 1) {
+      psum += __shfl_xor(psum, off);
+    }
+    const float alpha = expf(m - m_new);
+    l = l * alpha + psum;
+    m = m_new;
+#pragma unroll
+    for (std::uint32_t k = 0; k < kPerLane; ++k) {
+      o_reg[k] *= alpha;
+    }
+
+    // PV pass: fold all live keys of the sub-tile. Each lane multiplies its
+    // own p (one key) into the V row and broadcasts to the lanes that own
+    // output dims. `n` is <= 32, so the loop is warp-synchronous.
+    for (std::uint32_t j = 0; j < n; ++j) {
+      const float pj = __shfl(p, j);
+      if constexpr (kF16Lds) {
+        const KVT* vr = s_v + j * kDim;
+#pragma unroll
+        for (std::uint32_t k = 0; k < kPerLane; ++k) {
+          o_reg[k] += pj * __half2float(vr[lane + kLanes * k]);
+        }
+      } else {
+        const float* vr = s_v + j * kDim;
+#pragma unroll
+        for (std::uint32_t k = 0; k < kPerLane; ++k) {
+          o_reg[k] += pj * vr[lane + kLanes * k];
+        }
+      }
+    }
+    __syncthreads();  // the next sub-tile overwrites s_k / s_v
+  }
+
+  if (lane == 0) {
+    record[0] = m;
+    record[1] = l;
+  }
+#pragma unroll
+  for (std::uint32_t k = 0; k < kPerLane; ++k) {
+    record[2 + lane + (kLanes * k)] = o_reg[k];
+  }
+}
+
 /// Fixed-order LSE combine of the split-KV partials (no atomics). One block
 /// per query head, one thread per output dim; chunks are folded in index
 /// order. Neutral records (l == 0) are skipped.
@@ -805,6 +1040,34 @@ bool LaunchFlintDecodeSplitKvAttention(
         num_kv_heads, head_dim);
   }
   const dim3 grid(num_kv_heads, num_chunks);
+  // 8.13: fork-geometry split-KV kernel (lane owns a key, warp-shuffle
+  // softmax, per-split rescale). Defaults on; GUFO_FLINT_ATTN_FORKKV=0 falls
+  // back to the original GQA kernel for A/B. Only used for the global class:
+  // the fork splits on the visible span, so it is correct at any depth and
+  // the windowed class keeps its 64-key chunk path.
+  static const bool fork_kv = [] {
+    const char* v = std::getenv("GUFO_FLINT_ATTN_FORKKV");
+    return v == nullptr || v[0] != '0';
+  }();
+  const bool use_fork = fork_kv && !windowed;
+  if (use_fork) {
+    detail::EmitAttentionDispatch("decode_splitkv_fork", "");
+    const auto* k16 = static_cast<const __half*>(k_cache_f16);
+    const auto* v16 = static_cast<const __half*>(v_cache_f16);
+    if (use_f16) {
+      FlintDecodeSplitKvForkKernel<__half><<<grid, 256, 0, stream>>>(
+          q, k16, v16, scratch, layer_idx, layer_base, d_pos, max_context,
+          num_heads, num_kv_heads, head_dim, kernel_policy, num_chunks);
+    } else {
+      FlintDecodeSplitKvForkKernel<float><<<grid, 256, 0, stream>>>(
+          q, k_cache, v_cache, scratch, layer_idx, layer_base, d_pos,
+          max_context, num_heads, num_kv_heads, head_dim, kernel_policy,
+          num_chunks);
+    }
+    FlintDecodeSplitKvCombine<<<num_heads, 128, 0, stream>>>(
+        scratch, out_context, num_heads, num_chunks, head_dim);
+    return hipGetLastError() == hipSuccess;
+  }
   if (use_f16) {
     const auto* k16 = static_cast<const __half*>(k_cache_f16);
     const auto* v16 = static_cast<const __half*>(v_cache_f16);
