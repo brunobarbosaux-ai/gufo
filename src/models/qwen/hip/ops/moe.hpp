@@ -245,6 +245,67 @@ void LaunchFlintMoeGroupedDownWmma(const void* down_stack,
                                    std::size_t slab_bytes,
                                    hipStream_t stream = nullptr);
 
+// ---------------------------------------------------------------------------
+// F16 grouped route (P1, port of the fork's RoutedF16GEMM). Weights are
+// dequantized to F16 and the activations are F16, so the WMMA runs f16 x f16
+// with f32 accumulation and no per-block scale epilogue. The routed SwiGLU
+// rows are stored divided by kFlintRoutedF16ActScale: silu(gate)*up reaches
+// ~46,880 on sink tokens, which overflows F16 (65,504) unscaled. The down
+// launcher multiplies the scale back out in its epilogue.
+// ---------------------------------------------------------------------------
+
+/// Scale applied to the routed SwiGLU rows stored by the F16 gate/up kernel.
+inline constexpr float kFlintRoutedF16ActScale = 1.0F / 64.0F;
+
+/// True when the F16 gate/up kernel covers these types and shapes (same
+/// format set and shape rules as FlintGroupedGateUpWmmaSupported).
+[[nodiscard]] bool FlintGroupedF16GateUpSupported(core::GgmlType gate_up_type,
+                                                  core::GgmlType up_type,
+                                                  std::size_t expert_ff,
+                                                  std::size_t hidden) noexcept;
+
+/// True when the F16 down kernel covers this down type and shapes.
+[[nodiscard]] bool FlintGroupedF16DownSupported(core::GgmlType down_type,
+                                                std::size_t expert_ff,
+                                                std::size_t hidden) noexcept;
+
+/// True when the whole F16 route (gate/up and down) covers the layer. The
+/// route is all-or-nothing per layer: the activations stay F16 across both.
+[[nodiscard]] bool FlintGroupedF16Supported(core::GgmlType gate_up_type,
+                                            core::GgmlType up_type,
+                                            core::GgmlType down_type,
+                                            std::size_t expert_ff,
+                                            std::size_t hidden) noexcept;
+
+/// Gathers the normed fp32 rows into slot order as F16:
+/// slot_h[slot, :] = half(x[slot_tokens[slot], :]) for every padded slot below
+/// offsets[expert_count]. `slot_bound` is the host-side padded-slot bound.
+void LaunchFlintGatherF16Act(const float* x, void* slot_h,
+                             const int* slot_tokens, const int* offsets,
+                             std::size_t expert_count, std::size_t slot_bound,
+                             std::size_t hidden,
+                             hipStream_t stream = nullptr);
+
+/// act_h[slot, r] = half(silu(gate_e[r] . x) * (up_e[r] . x) * out_scale) for
+/// every tile, with x read from the slot-order F16 buffer `slot_h`. Rows are
+/// stored F16 in slot order ([slot, expert_ff]).
+void LaunchFlintMoeGroupedF16GateUpWmma(
+    const void* gate_stack, const void* up_stack, core::GgmlType type,
+    const void* slot_h, void* act_h, const int* tile_expert,
+    const int* tile_slot0, const int* tile_count, std::size_t tile_bound,
+    std::size_t expert_ff, std::size_t hidden, std::size_t slab_bytes,
+    float out_scale, hipStream_t stream = nullptr);
+
+/// down_out[slot, r] = slot_weights[slot] * (down_e[r] . act[slot]) / act_scale
+/// reading the F16 SwiGLU rows `act_h` written with the same `act_scale`.
+/// The division is the ×64 re-fold, applied in the epilogue.
+void LaunchFlintMoeGroupedF16DownWmma(
+    const void* down_stack, core::GgmlType type, const void* act_h,
+    float* down_out, const float* slot_weights, const int* tile_expert,
+    const int* tile_slot0, const int* tile_count, std::size_t tile_bound,
+    std::size_t expert_ff, std::size_t hidden, std::size_t slab_bytes,
+    float act_scale, hipStream_t stream = nullptr);
+
 /// Softmax over the full router logits, then top-k selection with lowest-index
 /// tie-break and renormalized weights (sum floored at 2^-14). logits is
 /// [n_tokens, logits_stride] with n_experts valid entries per row; ids and

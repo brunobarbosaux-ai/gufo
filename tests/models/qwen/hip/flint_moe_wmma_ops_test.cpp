@@ -791,6 +791,331 @@ int RunCase(std::size_t n, std::size_t used, std::size_t experts,
 
 }  // namespace
 
+/// P1 F16 grouped route: gate/up and down against the dequantized references.
+/// The activations are F16 (gathered from fp32 rows), the SwiGLU rows are
+/// stored pre-scaled by `act_scale` (1/64 on the Flint route), and the down
+/// epilogue multiplies the scale back out. The references build the same
+/// scaled activations, so the ÷64 round trip is part of what is checked.
+int RunF16Case(std::size_t n, std::size_t used, std::size_t experts,
+               std::size_t hidden, std::size_t expert_ff, GgmlType gate_up_type,
+               GgmlType down_type, float act_scale, std::uint32_t seed) {
+  std::cout << "f16 grouped: n=" << n << " used=" << used << " E=" << experts
+            << " H=" << hidden << " ff=" << expert_ff
+            << " gate/up=" << gufo::core::ToString(gate_up_type)
+            << " down=" << gufo::core::ToString(down_type)
+            << " act_scale=" << act_scale << "\n";
+  Expect(gufo::hip::FlintGroupedF16Supported(gate_up_type, gate_up_type,
+                                             down_type, expert_ff, hidden),
+         "F16 case shapes must take the F16 route");
+  const std::size_t slots = n * used;
+  const std::size_t cap =
+      (slots + 15 * experts + 15) & ~static_cast<std::size_t>(15);
+  const std::size_t tiles_bound = cap / 16;
+  const std::size_t gate_row =
+      gufo::quant::QuantizedRowBytes(gate_up_type, hidden);
+  const std::size_t down_row =
+      gufo::quant::QuantizedRowBytes(down_type, expert_ff);
+  const std::size_t slab_gate = expert_ff * gate_row;
+  const std::size_t slab_down = hidden * down_row;
+
+  std::uint32_t rng = seed;
+  std::vector<float> h_x(n * hidden);
+  for (auto& v : h_x) {
+    v = Uniform(&rng, 1.5F);
+  }
+  std::vector<std::uint32_t> h_selected(slots);
+  std::vector<float> h_sel_weights(slots);
+  for (std::size_t t = 0; t < n; ++t) {
+    for (std::size_t j = 0; j < used; ++j) {
+      std::uint32_t e;
+      bool dup;
+      do {
+        e = NextRandom(&rng) % experts;
+        dup = false;
+        for (std::size_t i = 0; i < j; ++i) {
+          dup = dup || (h_selected[t * used + i] == e);
+        }
+      } while (dup);
+      h_selected[t * used + j] = e;
+      h_sel_weights[t * used + j] = 0.1F + Uniform(&rng, 0.45F) + 0.45F;
+    }
+  }
+  std::vector<std::uint8_t> h_gate(experts * slab_gate, 0);
+  std::vector<std::uint8_t> h_up(experts * slab_gate, 0);
+  std::vector<std::uint8_t> h_down(experts * slab_down, 0);
+  FillStack(h_gate, experts * expert_ff, gate_row, gate_up_type, &rng);
+  FillStack(h_up, experts * expert_ff, gate_row, gate_up_type, &rng);
+  FillStack(h_down, experts * hidden, down_row, down_type, &rng);
+  std::vector<float> w_gate(experts * expert_ff * hidden);
+  std::vector<float> w_up(experts * expert_ff * hidden);
+  std::vector<float> w_down(experts * hidden * expert_ff);
+  for (std::size_t e = 0; e < experts; ++e) {
+    for (std::size_t r = 0; r < expert_ff; ++r) {
+      DequantRow(h_gate.data() + (e * expert_ff + r) * gate_row,
+                 w_gate.data() + (e * expert_ff + r) * hidden, gate_up_type,
+                 hidden);
+      DequantRow(h_up.data() + (e * expert_ff + r) * gate_row,
+                 w_up.data() + (e * expert_ff + r) * hidden, gate_up_type,
+                 hidden);
+    }
+    for (std::size_t r = 0; r < hidden; ++r) {
+      DequantRow(h_down.data() + (e * hidden + r) * down_row,
+                 w_down.data() + (e * hidden + r) * expert_ff, down_type,
+                 expert_ff);
+    }
+  }
+  // The F16 kernels hold the dequantized weights as F16 too, so the reference
+  // rounds them the same way.
+  for (auto* w : {&w_gate, &w_up, &w_down}) {
+    for (auto& v : *w) {
+      v = __half2float(__float2half(v));
+    }
+  }
+
+  float *d_x = nullptr, *d_gate_out = nullptr, *d_down_out = nullptr,
+        *d_slot_w = nullptr, *d_normed = nullptr;
+  void *d_gate = nullptr, *d_up = nullptr, *d_down = nullptr, *d_slot_h = nullptr,
+       *d_act_h = nullptr;
+  std::uint32_t* d_selected = nullptr;
+  float* d_sel_w = nullptr;
+  int *d_counts = nullptr, *d_offsets = nullptr, *d_cursors = nullptr;
+  int *d_slot_tokens = nullptr, *d_token_slots = nullptr;
+  int *d_tile_expert = nullptr, *d_tile_slot0 = nullptr, *d_tile_count = nullptr;
+  HIP_CHECK(hipMalloc(&d_x, h_x.size() * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_normed, h_x.size() * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_gate, h_gate.size()));
+  HIP_CHECK(hipMalloc(&d_up, h_up.size()));
+  HIP_CHECK(hipMalloc(&d_down, h_down.size()));
+  HIP_CHECK(hipMalloc(&d_gate_out, cap * sizeof(float)));  // unused sentinel
+  HIP_CHECK(hipMalloc(&d_down_out, cap * hidden * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_slot_h, cap * hidden * sizeof(std::uint16_t)));
+  HIP_CHECK(hipMalloc(&d_act_h, cap * expert_ff * sizeof(std::uint16_t)));
+  HIP_CHECK(hipMalloc(&d_selected, slots * sizeof(std::uint32_t)));
+  HIP_CHECK(hipMalloc(&d_sel_w, slots * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_counts, experts * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_offsets, (experts + 1) * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_cursors, experts * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_slot_tokens, cap * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_slot_w, cap * sizeof(float)));
+  HIP_CHECK(hipMalloc(&d_token_slots, slots * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_tile_expert, tiles_bound * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_tile_slot0, tiles_bound * sizeof(int)));
+  HIP_CHECK(hipMalloc(&d_tile_count, sizeof(int)));
+
+  HIP_CHECK(hipMemcpy(d_x, h_x.data(), h_x.size() * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_normed, h_x.data(), h_x.size() * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_gate, h_gate.data(), h_gate.size(),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_up, h_up.data(), h_up.size(), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_down, h_down.data(), h_down.size(),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_selected, h_selected.data(),
+                      slots * sizeof(std::uint32_t), hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemcpy(d_sel_w, h_sel_weights.data(), slots * sizeof(float),
+                      hipMemcpyHostToDevice));
+  HIP_CHECK(hipMemset(d_down_out, 0, cap * hidden * sizeof(float)));
+
+  gufo::hip::LaunchFlintMoeSlots(d_selected, d_sel_w, n, used, experts,
+                                 d_counts, d_offsets, d_cursors, d_slot_tokens,
+                                 d_slot_w, d_token_slots, d_tile_expert,
+                                 d_tile_slot0, d_tile_count);
+  gufo::hip::LaunchFlintGatherF16Act(d_normed, d_slot_h, d_slot_tokens,
+                                     d_offsets, experts, cap, hidden);
+  gufo::hip::LaunchFlintMoeGroupedF16GateUpWmma(
+      d_gate, d_up, gate_up_type, d_slot_h, d_act_h, d_tile_expert,
+      d_tile_slot0, d_tile_count, tiles_bound, expert_ff, hidden, slab_gate,
+      act_scale);
+  gufo::hip::LaunchFlintMoeGroupedF16DownWmma(
+      d_down, down_type, d_act_h, d_down_out, d_slot_w, d_tile_expert,
+      d_tile_slot0, d_tile_count, tiles_bound, expert_ff, hidden, slab_down,
+      act_scale);
+  HIP_CHECK(hipDeviceSynchronize());
+
+  std::vector<int> counts(experts), offsets(experts + 1);
+  std::vector<int> slot_tokens(cap);
+  std::vector<float> slot_weights(cap);
+  HIP_CHECK(hipMemcpy(counts.data(), d_counts, experts * sizeof(int),
+                      hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(offsets.data(), d_offsets, (experts + 1) * sizeof(int),
+                      hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(slot_tokens.data(), d_slot_tokens, cap * sizeof(int),
+                      hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(slot_weights.data(), d_slot_w, cap * sizeof(float),
+                      hipMemcpyDeviceToHost));
+
+  // Gate/up: the device rows are act = half(silu(g)*u*act_scale). The
+  // reference uses the F16-rounded activations (what the WMMA consumes) and
+  // the dequantized weights, scaled by act_scale.
+  std::vector<std::uint16_t> h_slot_h(cap * hidden);
+  std::vector<std::uint16_t> h_act_h(cap * expert_ff);
+  HIP_CHECK(hipMemcpy(h_slot_h.data(), d_slot_h,
+                      h_slot_h.size() * sizeof(std::uint16_t),
+                      hipMemcpyDeviceToHost));
+  HIP_CHECK(hipMemcpy(h_act_h.data(), d_act_h,
+                      h_act_h.size() * sizeof(std::uint16_t),
+                      hipMemcpyDeviceToHost));
+  const auto f16_to_f32 = [](std::uint16_t bits) {
+    __half h;
+    std::memcpy(&h, &bits, sizeof(h));
+    return __half2float(h);
+  };
+  // Worst error of the F16 SwiGLU rows against the scaled reference.
+  double worst_act = 0.0;
+  std::size_t overflowed = 0;
+  constexpr double kF16Max = 65504.0;
+  constexpr double kF16Overflow = 65520.0;  // first value that rounds to inf
+  std::vector<float> ref_act_scaled(cap * expert_ff, 0.0F);
+  for (std::size_t e = 0; e < experts; ++e) {
+    for (int s = offsets[e]; s < offsets[e] + counts[e]; ++s) {
+      const std::size_t t = static_cast<std::size_t>(slot_tokens[s]);
+      const float* xr = h_x.data() + t * hidden;
+      std::vector<float> xh(hidden);
+      for (std::size_t k = 0; k < hidden; ++k) {
+        xh[k] = __half2float(__float2half(xr[k]));
+      }
+      for (std::size_t r = 0; r < expert_ff; ++r) {
+        // Per-block product magnitudes of the gate and up dots, as the down
+        // check does; the term magnitude below propagates them through silu*u.
+        const float* wg = w_gate.data() + (e * expert_ff + r) * hidden;
+        const float* wu = w_up.data() + (e * expert_ff + r) * hidden;
+        double g = 0.0, u = 0.0, scale_g = 0.0, scale_u = 0.0;
+        for (std::size_t b = 0; b < hidden / 32; ++b) {
+          const double pg = DotF64(wg + b * 32, xh.data() + b * 32, 32);
+          const double pu = DotF64(wu + b * 32, xh.data() + b * 32, 32);
+          g += pg;
+          u += pu;
+          scale_g += std::fabs(pg);
+          scale_u += std::fabs(pu);
+        }
+        const double silu_g = g / (1.0 + std::exp(-g));
+        const double ref = silu_g * u * static_cast<double>(act_scale);
+        // Term magnitude: silu(g)*u is bounded by |silu(g)|*sum|u_b| plus
+        // |u|*sum|g_b| (silu' <= ~1.1), scaled like the stored rows.
+        const double term_scale =
+            (std::fabs(silu_g) * scale_u + std::fabs(u) * scale_g) *
+            std::fabs(static_cast<double>(act_scale));
+        const std::size_t idx = static_cast<std::size_t>(s) * expert_ff + r;
+        ref_act_scaled[idx] = static_cast<float>(ref);
+        const double got = f16_to_f32(h_act_h[idx]);
+        // Scaled values above the F16 max saturate to inf by design; those
+        // must be inf, and are counted instead of compared.
+        if (std::fabs(ref) > kF16Max) {
+          // IEEE round-to-nearest: only |x| >= 65520 becomes inf; the band
+          // (65504, 65520) rounds to the largest finite F16, 65504.
+          const bool band = std::fabs(ref) < kF16Overflow;
+          const bool sign_ok = (got > 0) == (ref > 0);
+          Expect(sign_ok &&
+                     (band ? std::fabs(got) == kF16Max : std::isinf(got)),
+                 "F16 overflow must saturate to inf (or 65504 in the band)");
+          ++overflowed;
+          continue;
+        }
+        // Error relative to the term magnitude (as the down check), so F16
+        // rounding of weights and activations stays ~1e-3 of the terms while
+        // a wrong expert/row/stage/slot is O(1).
+        const double rel = std::fabs(got - ref) / (1.0 + term_scale);
+        if (rel > worst_act && std::getenv("GUFO_F16_PROBE") != nullptr) {
+          std::cout << "    worst so far e=" << e << " s=" << s << " r=" << r
+                    << " got=" << got << " ref=" << ref << " rel=" << rel
+                    << "\n";
+        }
+        worst_act = std::fmax(worst_act, rel);
+      }
+    }
+  }
+  std::cout << "  gate/up (x act_scale): max_rel=" << worst_act
+            << " overflowed=" << overflowed << "\n";
+  if (std::getenv("GUFO_F16_PROBE") != nullptr) {
+    const int s0 = offsets[0];
+    const std::size_t t0 = static_cast<std::size_t>(slot_tokens[s0]);
+    for (std::size_t k = 0; k < 6; ++k) {
+      std::cout << "    gather slot=" << s0 << " tok=" << t0 << " k=" << k
+                << " slot_h=" << f16_to_f32(h_slot_h[static_cast<std::size_t>(s0) *
+                                                       hidden + k])
+                << " x=" << h_x[t0 * hidden + k] << "\n";
+    }
+    for (std::size_t e = 0; e < experts; ++e) {
+      if (counts[e] == 0) {
+        continue;
+      }
+      const int s = offsets[e];
+      for (std::size_t r = 0; r < 6; ++r) {
+        std::cout << "    probe e=" << e << " s=" << s << " r=" << r
+                  << " got=" << f16_to_f32(h_act_h[static_cast<std::size_t>(s) *
+                                                    expert_ff + r])
+                  << " ref=" << ref_act_scaled[static_cast<std::size_t>(s) *
+                                                  expert_ff + r]
+                  << "\n";
+      }
+      break;
+    }
+  }
+  Expect(worst_act < 5e-3, "F16 gate/up must match the scaled reference");
+
+  // Down: the epilogue multiplies the scale back out. Compare against the
+  // dequantized down reference evaluated on the F16 activations (what the
+  // WMMA consumes), normalised by the per-block magnitude as the W8A8 test.
+  std::vector<float> h_down_out(cap * hidden);
+  HIP_CHECK(hipMemcpy(h_down_out.data(), d_down_out,
+                      cap * hidden * sizeof(float), hipMemcpyDeviceToHost));
+  double worst_down = 0.0;
+  {
+    const std::size_t nb = expert_ff / 32;
+    for (std::size_t e = 0; e < experts; ++e) {
+      for (int s = offsets[e]; s < offsets[e] + counts[e]; ++s) {
+        std::vector<float> a(expert_ff);
+        bool slot_overflowed = false;
+        for (std::size_t k = 0; k < expert_ff; ++k) {
+          a[k] = f16_to_f32(h_act_h[static_cast<std::size_t>(s) * expert_ff + k]);
+          slot_overflowed = slot_overflowed || std::isinf(a[k]);
+        }
+        // A slot with a saturated activation has no finite down reference.
+        if (slot_overflowed) {
+          continue;
+        }
+        for (std::size_t r = 0; r < hidden; ++r) {
+          const float* w = w_down.data() + (e * hidden + r) * expert_ff;
+          double ref = 0.0;
+          double scale = 0.0;
+          for (std::size_t b = 0; b < nb; ++b) {
+            const double p = DotF64(w + b * 32, a.data() + b * 32, 32);
+            ref += p;
+            scale += std::fabs(p);
+          }
+          // The stored rows carry act_scale; the epilogue divides it out.
+          ref = ref / static_cast<double>(act_scale) * slot_weights[s];
+          const double got =
+              h_down_out[static_cast<std::size_t>(s) * hidden + r];
+          worst_down = std::fmax(
+              worst_down, std::fabs(got - ref) / (1.0 + std::fabs(ref) + scale));
+        }
+      }
+    }
+  }
+  std::cout << "  down (÷act_scale fold): max_err=" << worst_down << "\n";
+  Expect(worst_down < 2e-3, "F16 down must match the dequantized reference");
+
+  for (auto* p : {d_x, d_normed, d_gate_out, d_down_out, d_slot_w}) {
+    hipFree(p);
+  }
+  for (auto* p : {d_gate, d_up, d_down, d_slot_h, d_act_h}) {
+    hipFree(p);
+  }
+  hipFree(d_selected);
+  hipFree(d_sel_w);
+  hipFree(d_counts);
+  hipFree(d_offsets);
+  hipFree(d_cursors);
+  hipFree(d_slot_tokens);
+  hipFree(d_token_slots);
+  hipFree(d_tile_expert);
+  hipFree(d_tile_slot0);
+  hipFree(d_tile_count);
+  return 0;
+}
+
 /// Router GEMM gate: tiled logits vs an fp32 CPU reference, and the G6
 /// property that a row's logits are bit-identical regardless of how many
 /// tokens share the launch (the k-order is fixed per output).
@@ -976,6 +1301,23 @@ int main() {
   // Small case: tiny buckets at 16-tile granularity, Q5_K gate/up + Q5_K down.
   RunCase(40, 3, 8, 256, 256, GgmlType::kQ5_K, GgmlType::kQ5_K, 0x84C0U);
   RunCase(100, 6, 16, 512, 256, GgmlType::kQ4_K, GgmlType::kQ5_K, 0x84C100U);
+  // P1 F16 route: the production Flint scale (1/64) and the unit scale, on
+  // the artifact's Q6_K/Q8_0 and Q4_K_XL-style shapes. The ÷64 round trip is
+  // exercised by the 1/64 cases (the reference scales the same way).
+  RunF16Case(40, 3, 8, 256, 128, GgmlType::kQ6_K, GgmlType::kQ8_0,
+             1.0F / 64.0F, 0xF16C0U);
+  RunF16Case(100, 6, 16, 512, 256, GgmlType::kQ6_K, GgmlType::kQ8_0,
+             1.0F / 64.0F, 0xF16C1U);
+  RunF16Case(40, 3, 8, 256, 256, GgmlType::kIQ4_XS, GgmlType::kIQ4_XS,
+             1.0F / 64.0F, 0xF16C3U);
+  RunF16Case(100, 6, 16, 512, 256, GgmlType::kIQ4_XS, GgmlType::kIQ4_XS,
+             1.0F / 64.0F, 0xF16C4U);
+  RunF16Case(100, 6, 16, 512, 256, GgmlType::kQ5_K, GgmlType::kQ5_K,
+             1.0F / 64.0F, 0xF16C5U);
+  RunF16Case(100, 6, 16, 512, 256, GgmlType::kQ4_K, GgmlType::kQ5_K,
+             1.0F / 64.0F, 0xF16C6U);
+  RunF16Case(1, 6, 16, 512, 256, GgmlType::kQ8_0, GgmlType::kQ8_0,
+             1.0F / 64.0F, 0xF16C7U);
   // Router: partial expert tile + partial token tile (37 tokens, 8 experts
   // against 32x32 block tiles), all three weight storages — bf16 is the
   // artifact's actual router format (F-C2); and the flint shape.

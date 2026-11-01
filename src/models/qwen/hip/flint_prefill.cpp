@@ -46,6 +46,17 @@ const bool debug_slots = std::getenv("GUFO_FLINT_PREFILL_DEBUG") != nullptr;
 const bool debug_force_scalar =
     std::getenv("GUFO_FLINT_MOE_SCALAR") != nullptr;
 
+// P1 A/B override: the F16 grouped route (f16 WMMA, pre-scaled activations)
+// is OPT-IN via GUFO_FLINT_MOE_F16=1. It is numerically correct (UT + G3
+// green) but measured ~1-3% SLOWER end-to-end than the W8A8 grouped route on
+// Q4_K_XL at every depth (2k/8k/16k): the fork's F16 win needs a wide token
+// tile (BN up to 256) to amortize the F16 weight dequant; our fixed BN=16
+// pays it every 16 tokens and cannot recover it. See plan §8.14.
+const bool debug_enable_moe_f16 = [] {
+  const char* v = std::getenv("GUFO_FLINT_MOE_F16");
+  return v != nullptr && v[0] == '1';
+}();
+
 /// Types the batched expert kernels decode (Q8_0 plus the sub-16 formats).
 [[nodiscard]] bool BatchExpertSupported(core::GgmlType t) noexcept {
   return t == core::GgmlType::kQ8_0 || t == core::GgmlType::kQ4_K ||
@@ -534,7 +545,29 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
       const std::size_t tile_bound =
           std::min(prefill.slot_capacity / 16, slots);
       const std::size_t slot_bound = tile_bound * 16;
-      if (wmma_gate_up) {
+      // F16 route (P1): all-or-nothing per layer, since the activations stay
+      // F16 from the gather through the down projection.
+      const bool f16_route =
+          debug_enable_moe_f16 && !debug_force_scalar &&
+          FlintGroupedF16Supported(layer.ffn_gate_exps.type,
+                                   layer.ffn_up_exps.type,
+                                   layer.ffn_down_exps.type, expert_ff, hidden);
+      if (f16_route) {
+        LaunchFlintGatherF16Act(prefill.normed, prefill.slot_h,
+                                prefill.slot_tokens, prefill.expert_offsets,
+                                config.expert_count, slot_bound, hidden, stream);
+        LaunchFlintMoeGroupedF16GateUpWmma(
+            layer.ffn_gate_exps.data, layer.ffn_up_exps.data,
+            layer.ffn_gate_exps.type, prefill.slot_h, prefill.act_h,
+            prefill.tile_expert, prefill.tile_slot0, prefill.tile_count,
+            tile_bound, expert_ff, hidden, slab_gate, kFlintRoutedF16ActScale,
+            stream);
+        LaunchFlintMoeGroupedF16DownWmma(
+            layer.ffn_down_exps.data, layer.ffn_down_exps.type, prefill.act_h,
+            prefill.down_slots, prefill.slot_weights, prefill.tile_expert,
+            prefill.tile_slot0, prefill.tile_count, tile_bound, expert_ff,
+            hidden, slab_down, kFlintRoutedF16ActScale, stream);
+      } else if (wmma_gate_up) {
         LaunchFlintGatherQ8Act(prefill.q8_normed, prefill.slot_q8,
                                prefill.slot_tokens, prefill.expert_offsets,
                                config.expert_count, n, slot_bound, hidden,
@@ -556,7 +589,9 @@ void ExecuteFlintPrefillChunk(const models::FlintModelWeights& weights,
             config.expert_count, expert_ff, hidden, slab_gate, slab_up,
             stream);
       }
-      if (wmma_down) {
+      if (f16_route) {
+        // Down ran above on the F16 route; down_slots is already written.
+      } else if (wmma_down) {
         LaunchQuantizeActivationQ8_1FromFp32(prefill.act_slots, prefill.act_q8,
                                              slot_bound, expert_ff, stream);
         LaunchFlintMoeGroupedDownWmma(

@@ -101,6 +101,11 @@ struct FlintPrefillBuffers {
   void* q8_normed = nullptr;  ///< tiled Q8_1 of normed (shared by all readers)
   void* slot_q8 = nullptr;    ///< tiled Q8_1 gathered to slot order
   void* act_q8 = nullptr;     ///< tiled Q8_1 of the SwiGLU slot rows
+
+  /// F16 grouped route (P1): fp32 normed rows gathered to slot order as F16
+  /// [slots, H], and the pre-scaled (1/64) F16 SwiGLU rows [slots, expert_ff].
+  void* slot_h = nullptr;
+  void* act_h = nullptr;
 };
 
 /// True when every layer takes the batched routes (quantised projections,

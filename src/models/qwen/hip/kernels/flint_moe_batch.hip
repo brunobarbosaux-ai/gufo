@@ -1335,6 +1335,252 @@ __launch_bounds__(256, 2) __global__ void FlintMoeGroupedDownWmmaKernel(
   }
 }
 
+// ---------------------------------------------------------------------------
+// F16 grouped route (P1). Port of the fork's RoutedF16GEMMKernel shape: the
+// weight rows are dequantized to F16 and the WMMA runs f16 x f16 -> f32 with
+// no per-32-block scale or min-term epilogue, which is the vector-ALU work the
+// int8 route pays for. One block = one 16-slot tile x 128 weight rows of one
+// expert; 8 waves own 16 rows each. A stage is 64 K (two 32-element blocks).
+// The rows of a stage are staged in LDS as F16 and the 16-slot activation tile
+// is staged row-major, so each lane's WMMA operands are two 16-half reads.
+// ---------------------------------------------------------------------------
+
+using FlintF16Frag = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
+using FlintF32Acc = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+/// LDS row pitch in halves: 64 K + 8 pad (144 B keeps 16-byte row alignment
+/// and spreads the sixteen A-fragment rows over distinct bank groups).
+constexpr int kFlintF16Pitch = 72;
+
+__device__ __forceinline__ FlintF16Frag LoadFlintF16Frag(const __half* p) {
+  // Rows sit on a 144-byte pitch, so only 16-byte alignment is guaranteed.
+  FlintF16Frag f;
+  __builtin_memcpy(&f, p, 32);
+  return f;
+}
+
+/// Decodes the 32 K elements of block `kb` of one row to F16 (scale*q - min).
+template <core::GgmlType WType>
+__device__ __forceinline__ void DecodeRowBlockF16(const std::uint8_t* line,
+                                                  int kb, __half* out) {
+  QuantSub16 lo, hi;
+  DecodeQuantSub16(WType, line, static_cast<std::size_t>(kb) * 2, lo);
+  DecodeQuantSub16(WType, line, static_cast<std::size_t>(kb) * 2 + 1, hi);
+#pragma unroll
+  for (int j = 0; j < 16; ++j) {
+    out[j] = __float2half((lo.scale * static_cast<float>(lo.q[j])) - lo.offset);
+    out[16 + j] =
+        __float2half((hi.scale * static_cast<float>(hi.q[j])) - hi.offset);
+  }
+}
+
+/// Gathers the normed fp32 rows into slot order as F16:
+/// slot_h[s, :] = half(x[slot_tokens[s], :]) for every live padded slot.
+__global__ void FlintGatherF16ActKernel(const float* __restrict__ x,
+                                        __half* __restrict__ slot_h,
+                                        const int* __restrict__ slot_tokens,
+                                        const int* __restrict__ offsets,
+                                        int expert_count, int hidden) {
+  const int s = static_cast<int>(blockIdx.x);
+  if (s >= offsets[expert_count]) {
+    return;
+  }
+  const float* src = x + static_cast<std::size_t>(slot_tokens[s]) * hidden;
+  __half* dst = slot_h + static_cast<std::size_t>(s) * hidden;
+  for (int k = static_cast<int>(threadIdx.x); k < hidden;
+       k += static_cast<int>(blockDim.x)) {
+    dst[k] = __float2half(src[k]);
+  }
+}
+
+/// Grouped gate/up over the expert tiles on f16 WMMA:
+/// act_h[slot, r] = half(silu(gate_e[r] . x[slot]) * (up_e[r] . x[slot]) *
+/// out_scale). The routed SwiGLU is written pre-scaled by out_scale (1/64 on
+/// the Flint route) so sink-token rows stay inside F16 range; the down kernel
+/// multiplies it back out.
+template <core::GgmlType WType>
+__launch_bounds__(256, 2) __global__ void FlintMoeGroupedF16GateUpWmmaKernel(
+    const void* __restrict__ gate_stack, const void* __restrict__ up_stack,
+    const __half* __restrict__ slot_h, __half* __restrict__ act_h,
+    const int* __restrict__ tile_expert, const int* __restrict__ tile_slot0,
+    const int* __restrict__ tile_count, int expert_ff, int hidden,
+    std::size_t slab_bytes, float out_scale) {
+  constexpr int BM = 128;
+  constexpr int kStageK = 64;
+
+  const int t = static_cast<int>(blockIdx.x);
+  if (t >= tile_count[0]) {
+    return;
+  }
+  const int e = tile_expert[t];
+  const int slot0 = tile_slot0[t];
+  const int r_block = static_cast<int>(blockIdx.y) * BM;
+
+  const int tid = static_cast<int>(threadIdx.x);
+  const int wave_id = tid >> 5;
+  const int lane_id = tid & 31;
+  const int sub_lane = lane_id & 15;
+  const int half_id = lane_id >> 4;
+
+  const int num_kb = hidden / 32;
+  const std::size_t row_bytes = QuantRowBytes(WType, static_cast<std::size_t>(hidden));
+  const std::uint8_t* gbase = static_cast<const std::uint8_t*>(gate_stack) +
+                              static_cast<std::size_t>(e) * slab_bytes;
+  const std::uint8_t* ubase = static_cast<const std::uint8_t*>(up_stack) +
+                              static_cast<std::size_t>(e) * slab_bytes;
+
+  // Two weight planes (gate and up) and one activation plane. The gate and
+  // up rows are staged together and advanced through one K sweep.
+  __shared__ __half s_wg[BM][kFlintF16Pitch];
+  __shared__ __half s_wu[BM][kFlintF16Pitch];
+  __shared__ __half s_b[16][kFlintF16Pitch];
+
+  // Staging roles: thread (rr, kk) decodes block kk of row rr; thread (tk,
+  // part) copies four halves of activation token tk.
+  const int rr = tid >> 1;
+  const int kk = tid & 1;
+  const int tk = tid >> 4;
+  const int part = tid & 15;
+  const std::uint8_t* gline =
+      gbase + static_cast<std::size_t>(r_block + rr) * row_bytes;
+  const std::uint8_t* uline =
+      ubase + static_cast<std::size_t>(r_block + rr) * row_bytes;
+  const __half* b_src =
+      slot_h + static_cast<std::size_t>(slot0 + tk) * hidden + part * 4;
+
+  FlintF32Acc acc_g = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+  FlintF32Acc acc_u = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+
+  for (int kb0 = 0; kb0 < num_kb; kb0 += 2) {
+    const int kb = kb0 + kk;
+    __half gv[32];
+    __half uv[32];
+    DecodeRowBlockF16<WType>(gline, kb, gv);
+    DecodeRowBlockF16<WType>(uline, kb, uv);
+    uint2 bv = *reinterpret_cast<const uint2*>(b_src + kb0 * 32);
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < 32; ++j) {
+      s_wg[rr][kk * 32 + j] = gv[j];
+      s_wu[rr][kk * 32 + j] = uv[j];
+    }
+    *reinterpret_cast<uint2*>(&s_b[tk][part * 4]) = bv;
+    __syncthreads();
+#pragma unroll
+    for (int kbi = 0; kbi < 2; ++kbi) {
+      const int koff = kbi * 32;
+      const int row = (wave_id * 16) + sub_lane;
+      const FlintF16Frag bl = LoadFlintF16Frag(&s_b[sub_lane][koff]);
+      const FlintF16Frag bh = LoadFlintF16Frag(&s_b[sub_lane][koff + 16]);
+      const FlintF16Frag gl = LoadFlintF16Frag(&s_wg[row][koff]);
+      const FlintF16Frag gh = LoadFlintF16Frag(&s_wg[row][koff + 16]);
+      const FlintF16Frag ul = LoadFlintF16Frag(&s_wu[row][koff]);
+      const FlintF16Frag uh = LoadFlintF16Frag(&s_wu[row][koff + 16]);
+      acc_g = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(gl, bl, acc_g);
+      acc_g = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(gh, bh, acc_g);
+      acc_u = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(ul, bl, acc_u);
+      acc_u = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(uh, bh, acc_u);
+    }
+    __syncthreads();
+  }
+
+  // C layout (wave32): lane = token column, acc[i] = row 2i + half_id.
+  const std::size_t out_slot = static_cast<std::size_t>(slot0 + sub_lane);
+  const int r0 = r_block + (wave_id * 16) + half_id;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    const float g = acc_g[i];
+    const float u = acc_u[i];
+    const float v = (g / (1.0F + expf(-g))) * u * out_scale;
+    act_h[out_slot * static_cast<std::size_t>(expert_ff) +
+          static_cast<std::size_t>(r0 + 2 * i)] = __float2half(v);
+  }
+}
+
+/// Grouped down projection on f16 WMMA over the F16 SwiGLU rows:
+/// down_out[slot, r] = slot_weights[slot] * (down_e[r] . act[slot]) / act_scale.
+/// Dividing by act_scale (1/64 on the Flint route, a power of two, so exact)
+/// re-applies the scale the gate/up kernel folded into the activations.
+template <core::GgmlType WType>
+__launch_bounds__(256, 2) __global__ void FlintMoeGroupedF16DownWmmaKernel(
+    const void* __restrict__ down_stack, const __half* __restrict__ act_h,
+    float* __restrict__ down_out, const float* __restrict__ slot_weights,
+    const int* __restrict__ tile_expert, const int* __restrict__ tile_slot0,
+    const int* __restrict__ tile_count, int expert_ff, int hidden,
+    std::size_t slab_bytes, float act_scale) {
+  constexpr int BM = 128;
+
+  const int t = static_cast<int>(blockIdx.x);
+  if (t >= tile_count[0]) {
+    return;
+  }
+  const int e = tile_expert[t];
+  const int slot0 = tile_slot0[t];
+  const int r_block = static_cast<int>(blockIdx.y) * BM;
+
+  const int tid = static_cast<int>(threadIdx.x);
+  const int wave_id = tid >> 5;
+  const int lane_id = tid & 31;
+  const int sub_lane = lane_id & 15;
+  const int half_id = lane_id >> 4;
+
+  const int num_kb = expert_ff / 32;
+  const std::size_t row_bytes =
+      QuantRowBytes(WType, static_cast<std::size_t>(expert_ff));
+  const std::uint8_t* wbase = static_cast<const std::uint8_t*>(down_stack) +
+                              static_cast<std::size_t>(e) * slab_bytes;
+
+  __shared__ __half s_w[BM][kFlintF16Pitch];
+  __shared__ __half s_b[16][kFlintF16Pitch];
+
+  const int rr = tid >> 1;
+  const int kk = tid & 1;
+  const int tk = tid >> 4;
+  const int part = tid & 15;
+  const std::uint8_t* wline =
+      wbase + static_cast<std::size_t>(r_block + rr) * row_bytes;
+  const __half* b_src =
+      act_h + static_cast<std::size_t>(slot0 + tk) * expert_ff + part * 4;
+
+  FlintF32Acc acc = {0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F};
+
+  for (int kb0 = 0; kb0 < num_kb; kb0 += 2) {
+    const int kb = kb0 + kk;
+    __half wv[32];
+    DecodeRowBlockF16<WType>(wline, kb, wv);
+    uint2 bv = *reinterpret_cast<const uint2*>(b_src + kb0 * 32);
+    __syncthreads();
+#pragma unroll
+    for (int j = 0; j < 32; ++j) {
+      s_w[rr][kk * 32 + j] = wv[j];
+    }
+    *reinterpret_cast<uint2*>(&s_b[tk][part * 4]) = bv;
+    __syncthreads();
+#pragma unroll
+    for (int kbi = 0; kbi < 2; ++kbi) {
+      const int koff = kbi * 32;
+      const int row = (wave_id * 16) + sub_lane;
+      const FlintF16Frag bl = LoadFlintF16Frag(&s_b[sub_lane][koff]);
+      const FlintF16Frag bh = LoadFlintF16Frag(&s_b[sub_lane][koff + 16]);
+      const FlintF16Frag wl = LoadFlintF16Frag(&s_w[row][koff]);
+      const FlintF16Frag wh = LoadFlintF16Frag(&s_w[row][koff + 16]);
+      acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(wl, bl, acc);
+      acc = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(wh, bh, acc);
+    }
+    __syncthreads();
+  }
+
+  // C layout (wave32): lane = token column, acc[i] = row 2i + half_id.
+  const std::size_t slot = static_cast<std::size_t>(slot0 + sub_lane);
+  const float fold = slot_weights[slot] / act_scale;
+  const int r0 = r_block + (wave_id * 16) + half_id;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    down_out[slot * static_cast<std::size_t>(hidden) +
+             static_cast<std::size_t>(r0 + 2 * i)] = fold * acc[i];
+  }
+}
+
 }  // namespace
 
 void LaunchFlintRouterBatch(const float* x, std::size_t n_tokens,
@@ -1614,6 +1860,134 @@ void LaunchFlintMoeGroupedGateUpWmma(const void* gate_stack,
     default:
       throw std::invalid_argument(
           "flint grouped WMMA gate/up does not support the routed type");
+  }
+}
+
+bool FlintGroupedF16GateUpSupported(core::GgmlType gate_up_type,
+                                    core::GgmlType up_type,
+                                    std::size_t expert_ff,
+                                    std::size_t hidden) noexcept {
+  return FlintGroupedGateUpWmmaSupported(gate_up_type, up_type, expert_ff,
+                                         hidden);
+}
+
+bool FlintGroupedF16DownSupported(core::GgmlType down_type,
+                                  std::size_t expert_ff,
+                                  std::size_t hidden) noexcept {
+  return FlintGroupedDownWmmaSupported(down_type, expert_ff, hidden);
+}
+
+bool FlintGroupedF16Supported(core::GgmlType gate_up_type,
+                              core::GgmlType up_type,
+                              core::GgmlType down_type, std::size_t expert_ff,
+                              std::size_t hidden) noexcept {
+  return FlintGroupedF16GateUpSupported(gate_up_type, up_type, expert_ff,
+                                        hidden) &&
+         FlintGroupedF16DownSupported(down_type, expert_ff, hidden);
+}
+
+void LaunchFlintGatherF16Act(const float* x, void* slot_h,
+                             const int* slot_tokens, const int* offsets,
+                             std::size_t expert_count, std::size_t slot_bound,
+                             std::size_t hidden, hipStream_t stream) {
+  if (slot_bound == 0 || hidden == 0) {
+    return;
+  }
+  FlintGatherF16ActKernel<<<static_cast<unsigned int>(slot_bound), 256, 0,
+                            stream>>>(
+      x, static_cast<__half*>(slot_h), slot_tokens, offsets,
+      static_cast<int>(expert_count), static_cast<int>(hidden));
+}
+
+void LaunchFlintMoeGroupedF16GateUpWmma(
+    const void* gate_stack, const void* up_stack, core::GgmlType type,
+    const void* slot_h, void* act_h, const int* tile_expert,
+    const int* tile_slot0, const int* tile_count, std::size_t tile_bound,
+    std::size_t expert_ff, std::size_t hidden, std::size_t slab_bytes,
+    float out_scale, hipStream_t stream) {
+  if (tile_bound == 0 || expert_ff == 0) {
+    return;
+  }
+  const dim3 grid(static_cast<unsigned int>(tile_bound),
+                  static_cast<unsigned int>(expert_ff / 128));
+  const auto launch = [&](auto type_tag) {
+    constexpr core::GgmlType kType = decltype(type_tag)::value;
+    FlintMoeGroupedF16GateUpWmmaKernel<kType><<<grid, 256, 0, stream>>>(
+        gate_stack, up_stack, static_cast<const __half*>(slot_h),
+        static_cast<__half*>(act_h), tile_expert, tile_slot0, tile_count,
+        static_cast<int>(expert_ff), static_cast<int>(hidden), slab_bytes,
+        out_scale);
+  };
+  switch (type) {
+    case core::GgmlType::kQ8_0:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ8_0>{});
+      break;
+    case core::GgmlType::kQ5_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ5_K>{});
+      break;
+    case core::GgmlType::kQ4_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ4_K>{});
+      break;
+    case core::GgmlType::kQ6_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ6_K>{});
+      break;
+    case core::GgmlType::kQ3_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ3_K>{});
+      break;
+    case core::GgmlType::kIQ4_NL:
+      launch(
+          std::integral_constant<core::GgmlType, core::GgmlType::kIQ4_NL>{});
+      break;
+    case core::GgmlType::kIQ4_XS:
+      launch(
+          std::integral_constant<core::GgmlType, core::GgmlType::kIQ4_XS>{});
+      break;
+    case core::GgmlType::kIQ3_S:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kIQ3_S>{});
+      break;
+    default:
+      throw std::invalid_argument(
+          "flint grouped F16 gate/up does not support the routed type");
+  }
+}
+
+void LaunchFlintMoeGroupedF16DownWmma(
+    const void* down_stack, core::GgmlType type, const void* act_h,
+    float* down_out, const float* slot_weights, const int* tile_expert,
+    const int* tile_slot0, const int* tile_count, std::size_t tile_bound,
+    std::size_t expert_ff, std::size_t hidden, std::size_t slab_bytes,
+    float act_scale, hipStream_t stream) {
+  if (tile_bound == 0 || hidden == 0) {
+    return;
+  }
+  const dim3 grid(static_cast<unsigned int>(tile_bound),
+                  static_cast<unsigned int>(hidden / 128));
+  const auto launch = [&](auto type_tag) {
+    constexpr core::GgmlType kType = decltype(type_tag)::value;
+    FlintMoeGroupedF16DownWmmaKernel<kType><<<grid, 256, 0, stream>>>(
+        down_stack, static_cast<const __half*>(act_h), down_out, slot_weights,
+        tile_expert, tile_slot0, tile_count, static_cast<int>(expert_ff),
+        static_cast<int>(hidden), slab_bytes, act_scale);
+  };
+  switch (type) {
+    case core::GgmlType::kQ8_0:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ8_0>{});
+      break;
+    case core::GgmlType::kQ5_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ5_K>{});
+      break;
+    case core::GgmlType::kQ4_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ4_K>{});
+      break;
+    case core::GgmlType::kQ6_K:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kQ6_K>{});
+      break;
+    case core::GgmlType::kIQ4_XS:
+      launch(std::integral_constant<core::GgmlType, core::GgmlType::kIQ4_XS>{});
+      break;
+    default:
+      throw std::invalid_argument(
+          "flint grouped F16 down does not support the routed type");
   }
 }
 

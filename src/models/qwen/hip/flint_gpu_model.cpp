@@ -431,13 +431,21 @@ FlintGpuArena::FlintGpuArena(const core::ModelConfig& config,
   HIP_CHECK(hipMalloc(&prefill_.q8_normed, FlintQ8ActBytes(cap, hidden_size)));
   HIP_CHECK(hipMalloc(&prefill_.slot_q8, FlintQ8ActBytes(slots, hidden_size)));
   HIP_CHECK(hipMalloc(&prefill_.act_q8, FlintQ8ActBytes(slots, expert_ff)));
+  // F16 grouped route (P1): fp16 slot rows of the normed input and the
+  // pre-scaled SwiGLU output.
+  HIP_CHECK(hipMalloc(&prefill_.slot_h,
+                      slots * hidden_size * sizeof(std::uint16_t)));
+  HIP_CHECK(hipMalloc(&prefill_.act_h,
+                      slots * expert_ff * sizeof(std::uint16_t)));
 
   scratch_bytes_ += prefill_floats * sizeof(float) +
                     prefill_ints * sizeof(int) +
                     FlintQ8ActBytes(cap, q8_k) +
                     FlintQ8ActBytes(cap, hidden_size) +
                     FlintQ8ActBytes(slots, hidden_size) +
-                    FlintQ8ActBytes(slots, expert_ff);
+                    FlintQ8ActBytes(slots, expert_ff) +
+                    slots * hidden_size * sizeof(std::uint16_t) +
+                    slots * expert_ff * sizeof(std::uint16_t);
 }
 
 FlintGpuArena::~FlintGpuArena() { FreeAll(); }
@@ -527,6 +535,12 @@ void FlintGpuArena::FreeAll() noexcept {
   }
   if (prefill_.act_q8 != nullptr) {
     (void)hipFree(prefill_.act_q8);
+  }
+  if (prefill_.slot_h != nullptr) {
+    (void)hipFree(prefill_.slot_h);
+  }
+  if (prefill_.act_h != nullptr) {
+    (void)hipFree(prefill_.act_h);
   }
   if (buffers_.stream != nullptr) {
     (void)hipStreamDestroy(buffers_.stream);
