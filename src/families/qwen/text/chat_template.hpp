@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/text.hpp>
 #include <memory>
 #include <optional>
 #include <span>
