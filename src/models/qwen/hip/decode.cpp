@@ -72,6 +72,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardTokenImpl(
   const QwenGraphRejection graph_rejections = ResolveQwenGraphRejections(
       compute_logits, use_split_k_decode,
       !Adapted && self.graph_executor_.IsEnabled() && !config.IsMoE() &&
+          !self.arena_.UsesQ8AttentionKv() &&
           pos >= self.vision_input_.layout().PrefixLength());
   detail::EmitQwenGraphEligibility(
       graph_key.execution_identity, graph_key.workload_identity,
