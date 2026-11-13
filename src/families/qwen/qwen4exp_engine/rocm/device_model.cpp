@@ -265,7 +265,8 @@ struct Uploader {
     if (t.type == core::GgmlType::kBF16 || t.type == core::GgmlType::kF16) {
       max_half_cols = std::max<std::size_t>(max_half_cols, t.cols);
     }
-    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
+    if ((t.type == core::GgmlType::kQ8_0 || t.type == core::GgmlType::kQ6_K) &&
+        t.experts == 1) {
       max_q8_cols = std::max<std::size_t>(max_q8_cols, t.cols);
     }
     return d;
@@ -1139,6 +1140,34 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
     qx::WeightSource* source, std::string* error_msg, bool q8_token_embd) {
+  // IQ experts have no tiled MMQ route: a layer with any IQ expert must use
+  // the WMMA formats and shape, so reject the others before allocating.
+  const auto layer_supported = [&](const LayerWeights& l) {
+    if (IqExpertLayoutSupported(w.config, l.ffn_gate_exps.type,
+                                l.ffn_up_exps.type, l.ffn_down_exps.type))
+      return true;
+    if (error_msg != nullptr)
+      *error_msg = "unsupported HIP expert layout for IQ formats: " +
+                   std::string(l.ffn_gate_exps.name);
+    return false;
+  };
+  // MTP catch-up runs 9-32 non-prefill rows, which take the tiled MMQ route,
+  // so the block cannot hold IQ formats.
+  const auto mtp_block_supported = [&](const LayerWeights& l) {
+    if (!layer_supported(l))
+      return false;
+    if (!IsIqExpert(l.ffn_gate_exps.type) && !IsIqExpert(l.ffn_up_exps.type) &&
+        !IsIqExpert(l.ffn_down_exps.type))
+      return true;
+    if (error_msg != nullptr)
+      *error_msg = "unsupported HIP MTP expert format: " +
+                   std::string(l.ffn_gate_exps.name);
+    return false;
+  };
+  if (!std::all_of(w.layers.begin(), w.layers.end(), layer_supported) ||
+      (mtp != nullptr && !mtp_block_supported(mtp->block))) {
+    return nullptr;
+  }
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
   m->trunk_heads_ = MixerHeads::All(w.config);

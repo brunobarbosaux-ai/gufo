@@ -31,7 +31,8 @@ int qwen4exp_mmq_q4_K_moe_pair_unique(const void* W_a, const void* W_b,
                                  int n_tokens, int n_experts, int n_expert_used,
                                  hipStream_t stream);
 
-// Routed vector projection for GGML Q4_K/Q5_K/Q6_K/Q5_1/Q8_0. Optional paired
+// Routed vector projection for GGML Q4_K/Q5_K/Q6_K/Q5_1/Q8_0 and IQ3_S/IQ4_NL/
+// IQ4_XS. Optional paired
 // weights use the same shape, routing and quantized input; both outputs are
 // [n_tokens][n_expert_used][M]. W_b and out_b must be supplied together.
 int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
@@ -56,8 +57,9 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  uint32_t* counters, int M, int K, float margin,
                                  hipStream_t stream);
 
-// Q4_K/Q5_K/Q8_0 gate/up for 1–8 tokens, with the SwiGLU result in out.
-// Q4_K also accepts up to 64 independent rows, grouped by expert.
+// Q4_K/Q5_K/Q8_0/IQ3_S/IQ4_NL/IQ4_XS gate/up for 1–8 tokens, with the SwiGLU
+// result in out. Q4_K, Q5_K, IQ3_S and IQ4_XS also accept up to 64 independent
+// rows, grouped by expert.
 int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate, const void* up,
                           const float* x, const int32_t* ids, float* out, int m,
                           int k, int tokens, int experts, int experts_used,

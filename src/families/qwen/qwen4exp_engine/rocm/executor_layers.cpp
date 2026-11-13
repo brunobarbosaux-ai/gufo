@@ -441,7 +441,9 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                           a.cols == b.cols && a.experts == b.experts;
   if (!MatrixRows(n_tokens) && n_used <= 32 && same_shape &&
       (a.type == GgmlType::kQ4_K || a.type == GgmlType::kQ5_K ||
-       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0)) {
+       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0 ||
+       a.type == GgmlType::kIQ3_S || a.type == GgmlType::kIQ4_NL ||
+       a.type == GgmlType::kIQ4_XS)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((ready != nullptr
@@ -1843,9 +1845,12 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
                     l.ffn_down_exps.type == GgmlType::kQ8_0;
   return ExpertMatrixRows(n_tokens) &&
          (l.ffn_gate_exps.type == GgmlType::kQ4_K ||
-          l.ffn_gate_exps.type == GgmlType::kQ5_K || q8_0) &&
+          l.ffn_gate_exps.type == GgmlType::kQ5_K ||
+          l.ffn_gate_exps.type == GgmlType::kIQ3_S ||
+          l.ffn_gate_exps.type == GgmlType::kIQ4_XS || q8_0) &&
          l.ffn_up_exps.type == l.ffn_gate_exps.type &&
          (l.ffn_down_exps.type == GgmlType::kQ5_1 ||
+          l.ffn_down_exps.type == GgmlType::kIQ4_NL ||
           l.ffn_down_exps.type == GgmlType::kQ5_K ||
           l.ffn_down_exps.type == GgmlType::kQ6_K ||
           l.ffn_down_exps.type == GgmlType::kQ8_0) &&
@@ -1895,9 +1900,11 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     // materializing the gate; decode-time batches keep separate projections.
     auto* up_half = reinterpret_cast<__half*>(s_.up_e);
     const WeightType gate_type =
-        l.ffn_gate_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
-        : l.ffn_gate_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
-                                                  : WeightType::kQ4_K;
+        l.ffn_gate_exps.type == GgmlType::kQ8_0     ? WeightType::kQ8_0
+        : l.ffn_gate_exps.type == GgmlType::kQ5_K   ? WeightType::kQ5_K
+        : l.ffn_gate_exps.type == GgmlType::kIQ3_S  ? WeightType::kIQ3_S
+        : l.ffn_gate_exps.type == GgmlType::kIQ4_XS ? WeightType::kIQ4_XS
+                                                    : WeightType::kQ4_K;
     const bool gated_ok =
         routed_wide_tiles_ != 0
             ? RoutedGatedF16Gemm(l.ffn_gate_exps.data, l.ffn_up_exps.data,
@@ -1920,10 +1927,11 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     const WeightType down_type =
-        l.ffn_down_exps.type == GgmlType::kQ8_0   ? WeightType::kQ8_0
-        : l.ffn_down_exps.type == GgmlType::kQ5_K ? WeightType::kQ5_K
-        : l.ffn_down_exps.type == GgmlType::kQ6_K ? WeightType::kQ6_K
-                                                  : WeightType::kQ5_1;
+        l.ffn_down_exps.type == GgmlType::kQ8_0     ? WeightType::kQ8_0
+        : l.ffn_down_exps.type == GgmlType::kQ5_K   ? WeightType::kQ5_K
+        : l.ffn_down_exps.type == GgmlType::kQ6_K   ? WeightType::kQ6_K
+        : l.ffn_down_exps.type == GgmlType::kIQ4_NL ? WeightType::kIQ4_NL
+                                                    : WeightType::kQ5_1;
     // Prefill takes the gate/up map's 128-token tiles: each wave decodes its
     // rows' weights once for up to 128 tokens.
     const bool wide_down = routed_wide_tiles_ != 0;

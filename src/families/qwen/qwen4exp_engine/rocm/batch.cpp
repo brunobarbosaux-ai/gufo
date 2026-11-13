@@ -926,9 +926,12 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return false;
   if (const auto site = LoraAt(l, kLoraSharedDown))
     pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
-  if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
-       l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
-      l.ffn_up_exps.type == l.ffn_gate_exps.type) {
+  const auto gate_type = l.ffn_gate_exps.type;
+  if ((gate_type == core::GgmlType::kQ4_K ||
+       gate_type == core::GgmlType::kQ5_K ||
+       gate_type == core::GgmlType::kIQ3_S ||
+       gate_type == core::GgmlType::kIQ4_XS) &&
+      l.ffn_up_exps.type == gate_type) {
     const bool reuse_q8 =
         q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the

@@ -297,6 +297,9 @@ static constexpr __device__ vec_dot_q_hip_t get_vec_dot_q_hip(ggml_type type) {
         case GGML_TYPE_Q4_K:    return vec_dot_q4_K_q8_1;
         case GGML_TYPE_Q5_K:    return vec_dot_q5_K_q8_1;
         case GGML_TYPE_Q6_K:    return vec_dot_q6_K_q8_1;
+        case GGML_TYPE_IQ3_S:   return vec_dot_iq3_s_q8_1;
+        case GGML_TYPE_IQ4_NL:  return vec_dot_iq4_nl_q8_1;
+        case GGML_TYPE_IQ4_XS:  return vec_dot_iq4_xs_q8_1;
         default:                return nullptr;
     }
 }
@@ -308,6 +311,9 @@ static constexpr __host__ __device__ int get_vdr_mmvq(ggml_type type) {
         case GGML_TYPE_Q4_K:    return VDR_Q4_K_Q8_1_MMVQ;
         case GGML_TYPE_Q5_K:    return VDR_Q5_K_Q8_1_MMVQ;
         case GGML_TYPE_Q6_K:    return VDR_Q6_K_Q8_1_MMVQ;
+        case GGML_TYPE_IQ3_S:   return VDR_IQ3_S_Q8_1_MMVQ;
+        case GGML_TYPE_IQ4_NL:  return VDR_IQ4_NL_Q8_1_MMVQ;
+        case GGML_TYPE_IQ4_XS:  return VDR_IQ4_XS_Q8_1_MMVQ;
         default:                return 1;
     }
 }
@@ -603,6 +609,21 @@ __launch_bounds__(64) static __global__
       const Q4MoeFragment w0(
           weights, (expert * rows + row0) * blocks_per_row + kb, kqs);
       const Q4MoeFragment w1(
+          weights, (expert * rows + min(row0 + 1, rows - 1)) * blocks_per_row + kb,
+          kqs);
+#pragma unroll
+      for (int t = 0; t < columns; ++t) {
+        if (slots[t] == 0)
+          continue;
+        const auto* x = input + t * input_stride + kb * (qk / QK8_1);
+        sum[t][0] += w0.Dot(x, kqs);
+        sum[t][1] += w1.Dot(x, kqs);
+      }
+    } else if constexpr (type == GGML_TYPE_IQ3_S) {
+      // Decode each IQ3_S fragment once for every grouped input.
+      const Iq3sMoeFragment w0(
+          weights, (expert * rows + row0) * blocks_per_row + kb, kqs);
+      const Iq3sMoeFragment w1(
           weights, (expert * rows + min(row0 + 1, rows - 1)) * blocks_per_row + kb,
           kqs);
 #pragma unroll
@@ -1311,7 +1332,8 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
     GGML_ASSERT(!dst_slots ||
                 (down_view &&
                  (type == GGML_TYPE_Q5_1 || type == GGML_TYPE_Q8_0 ||
-                  type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K)));
+                  type == GGML_TYPE_Q5_K || type == GGML_TYPE_Q6_K ||
+                  type == GGML_TYPE_IQ4_NL)));
     switch (type) {
         case GGML_TYPE_Q5_1:
           // Down projection slots have independent inputs. Wider row tiles
@@ -1368,6 +1390,34 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
           launch_moe<GGML_TYPE_Q6_K>(weights, input, ids, output, k, rows,
                                      tokens, experts_used, input_stride, stream);
           break;
+        case GGML_TYPE_IQ3_S:
+            launch_moe<GGML_TYPE_IQ3_S>(weights, input, ids, output, k, rows,
+                                        tokens, experts_used, input_stride,
+                                        stream);
+            break;
+        case GGML_TYPE_IQ4_NL:
+          // The down projection's slots, as for Q5_1.
+          if (down_view) {
+            if (tokens > 20) {
+              launch_moe<GGML_TYPE_IQ4_NL, 8>(
+                  weights, input, ids, output, k, rows, tokens, experts_used,
+                  input_stride, stream, dst_slots);
+            } else {
+              launch_moe<GGML_TYPE_IQ4_NL, 4>(
+                  weights, input, ids, output, k, rows, tokens, experts_used,
+                  input_stride, stream, dst_slots);
+            }
+            break;
+          }
+            launch_moe<GGML_TYPE_IQ4_NL>(weights, input, ids, output, k, rows,
+                                         tokens, experts_used, input_stride,
+                                         stream);
+            break;
+        case GGML_TYPE_IQ4_XS:
+            launch_moe<GGML_TYPE_IQ4_XS>(weights, input, ids, output, k, rows,
+                                         tokens, experts_used, input_stride,
+                                         stream);
+            break;
         default: GGML_ABORT("unsupported vector weight format");
     }
 }
@@ -1383,13 +1433,14 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                experts_used <= 32));
   GGML_ASSERT(tokens > 0 && tokens <= MMVQ_MAX_ROUTED_BATCH);
   if (tokens > MMVQ_MAX_BATCH_SIZE) {
-    GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) && groups &&
-                experts_used <= 32);
+    GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K ||
+                 type == GGML_TYPE_IQ3_S || type == GGML_TYPE_IQ4_XS) &&
+                groups && experts_used <= 32);
     group_moe_batch_split<<<(tokens * experts_used + 127) / 128, 128, 0,
                             stream>>>(ids, groups, tokens, experts_used);
-    mul_mat_vec_moe_batch_wave32_split(gate, up, input, groups, output, k, rows,
-                                       tokens, experts_used, input_stride,
-                                       stream, type == GGML_TYPE_Q5_K);
+    mul_mat_vec_moe_batch_wave32_split(gate, up, type, input, groups, output, k,
+                                       rows, tokens, experts_used,
+                                       input_stride, stream);
     return;
   }
   if (tokens > 1) {
@@ -1411,6 +1462,18 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
       launch_moe_grouped<GGML_TYPE_Q6_K>(gate, up, input, groups, output, k,
                                          rows, tokens, experts_used,
                                          input_stride, stream);
+    } else if (type == GGML_TYPE_IQ3_S) {
+      launch_moe_grouped<GGML_TYPE_IQ3_S>(gate, up, input, groups, output, k,
+                                          rows, tokens, experts_used,
+                                          input_stride, stream);
+    } else if (type == GGML_TYPE_IQ4_XS) {
+      launch_moe_grouped<GGML_TYPE_IQ4_XS>(gate, up, input, groups, output, k,
+                                           rows, tokens, experts_used,
+                                           input_stride, stream);
+    } else if (type == GGML_TYPE_IQ4_NL) {
+      launch_moe_grouped<GGML_TYPE_IQ4_NL>(gate, up, input, groups, output, k,
+                                           rows, tokens, experts_used,
+                                           input_stride, stream);
     } else {
       GGML_ASSERT(type == GGML_TYPE_Q5_K);
       launch_moe_grouped<GGML_TYPE_Q5_K>(gate, up, input, groups, output, k,
@@ -1434,6 +1497,21 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
         nullptr, down_q8);
   } else if (type == GGML_TYPE_Q6_K) {
     mul_mat_vec_q_moe<GGML_TYPE_Q6_K, 2, true><<<grid, block, 0, stream>>>(
+        gate, input, ids, output, k, rows, row_stride, input_stride,
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
+  } else if (type == GGML_TYPE_IQ3_S) {
+    mul_mat_vec_q_moe<GGML_TYPE_IQ3_S, 2, true><<<grid, block, 0, stream>>>(
+        gate, input, ids, output, k, rows, row_stride, input_stride,
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
+  } else if (type == GGML_TYPE_IQ4_XS) {
+    mul_mat_vec_q_moe<GGML_TYPE_IQ4_XS, 2, true><<<grid, block, 0, stream>>>(
+        gate, input, ids, output, k, rows, row_stride, input_stride,
+        rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
+        nullptr, down_q8);
+  } else if (type == GGML_TYPE_IQ4_NL) {
+    mul_mat_vec_q_moe<GGML_TYPE_IQ4_NL, 2, true><<<grid, block, 0, stream>>>(
         gate, input, ids, output, k, rows, row_stride, input_stride,
         rows * experts_used, rows * row_stride, rows, 1, experts_used, up,
         nullptr, down_q8);

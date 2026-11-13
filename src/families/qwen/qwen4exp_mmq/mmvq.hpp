@@ -74,13 +74,14 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            int tokens, int experts_used, int input_stride,
                            hipStream_t stream, MoeDownQ8 down_q8 = {});
 
-// Rows over MMVQ_MAX_BATCH_SIZE: experts shared by 2..8 rows read their
-// weights once; experts a single row uses take one wave32 per four rows. Both
-// keep each slot's 32-lane dot reduction, so a row's result does not depend on
-// the batch it shares.
+// Rows over MMVQ_MAX_BATCH_SIZE (Q4_K, Q5_K, IQ3_S or IQ4_XS): experts shared by
+// 2..8 rows read their weights once; experts a single row uses take one wave32
+// per four rows. Both keep each slot's 32-lane dot reduction, so a row's result
+// does not depend on the batch it shares.
 void mul_mat_vec_moe_batch_wave32_split(const void* gate, const void* up,
+                                       ggml_type type,
                                        const block_q8_1* input,
                                        const int32_t* storage, float* output,
                                        int k, int rows, int tokens,
                                        int experts_used, int input_stride,
-                                       hipStream_t stream, bool q5k = false);
+                                       hipStream_t stream);
