@@ -716,8 +716,12 @@ std::unique_ptr<QwenTokenizer> QwenTokenizer::CreateFromGguf(
   if (tokenizer == nullptr) {
     return nullptr;
   }
-  tokenizer->ornith_chat_template_ = QwenChatTemplate::IsOrnithTemplate(
-      reader.GetMetadataString("tokenizer.chat_template").value_or(""));
+  const auto chat_template =
+      reader.GetMetadataString("tokenizer.chat_template").value_or("");
+  tokenizer->ornith_chat_template_ =
+      QwenChatTemplate::IsOrnithTemplate(chat_template);
+  tokenizer->qwen38_reasoning_template_ =
+      QwenChatTemplate::IsQwen38ReasoningTemplate(chat_template);
   // Qwen4 keeps the Qwen3.5 vocabulary and split, but its reference encoder
   // (tiktoken) applies no Unicode normalization.
   if (const auto pre = reader.GetMetadataString("tokenizer.ggml.pre");
