@@ -223,6 +223,17 @@ set_tests_properties(qwen4exp.iq_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
 add_dependencies(qwen4exp_tests qwen4exp_iq_ops_test)
 
+# Device-function check on the vendored IQ2_S/IQ3_XXS dot products. It
+# compiles its own copy of the header-only tier, so it links no kernel library.
+add_executable(qwen4exp_iq_fractional_dot_test iq_fractional_dot_test.hip)
+target_include_directories(qwen4exp_iq_fractional_dot_test PRIVATE
+  ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_iq_fractional_dot_test PRIVATE gufo_core hip::host)
+add_test(NAME qwen4exp.iq_fractional_dot COMMAND qwen4exp_iq_fractional_dot_test)
+set_tests_properties(qwen4exp.iq_fractional_dot PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151" SKIP_RETURN_CODE 77)
+add_dependencies(qwen4exp_tests qwen4exp_iq_fractional_dot_test)
+
 add_executable(qwen4exp_routed_wmma_ops_test routed_wmma_ops_test.cpp)
 target_include_directories(qwen4exp_routed_wmma_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_routed_wmma_ops_test PRIVATE qwen4exp_test_hip)
