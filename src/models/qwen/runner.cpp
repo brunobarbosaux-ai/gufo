@@ -97,10 +97,15 @@ std::uint32_t ConcurrentDraftCap(std::size_t active, bool moe_target,
   return mtp_draft ? 0 : 1;
 }
 
+// The pool hands Prefill spans cut at cache checkpoints, so prompt.size() is
+// not always the end of the prompt. Both contexts therefore carry the token
+// count of the whole prompt: block-sparse attention routes its dense tail from
+// it, which keeps the KV of a request independent of the checkpoints captured
+// while it prefills.
 struct QwenImageContext final : TextPromptContext {
   explicit QwenImageContext(
       std::shared_ptr<const models::qwen::vision::Prompt> image_prompt)
-      : prompt(std::move(image_prompt)) {
+      : prompt(std::move(image_prompt)), prompt_tokens(prompt->tokens.size()) {
     cache_identity = prompt->cache_identity;
     for (const auto& image : prompt->images) {
       const auto identity = prompt->IdentityForPrefix(image.grid.offset);
@@ -120,6 +125,12 @@ struct QwenImageContext final : TextPromptContext {
             std::move(*moved)));
   }
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
+  std::size_t prompt_tokens{0};
+};
+
+// Text-only prompt: no cache identity, so cache keys are unchanged.
+struct QwenTextContext final : TextPromptContext {
+  std::size_t prompt_tokens{0};
 };
 
 tokenization::ChatTemplateOptions QwenChatOptions(
@@ -197,8 +208,11 @@ TextPreparedPrompt PrepareQwenPrompt(
           encoder && has_images ? encoder->identity() : std::string_view{},
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
-  if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix};
+  if (prompt->images.empty()) {
+    auto text_context = std::make_shared<QwenTextContext>();
+    text_context->prompt_tokens = prompt->tokens.size();
+    return {std::move(prompt->tokens), std::move(text_context), cache_prefix};
+  }
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
@@ -211,10 +225,24 @@ std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
     const std::shared_ptr<const TextPromptContext>& context) {
   if (!context)
     return {};
+  if (dynamic_cast<const QwenTextContext*>(context.get()) != nullptr)
+    return {};
   const auto* image = dynamic_cast<const QwenImageContext*>(context.get());
   if (!image)
     throw std::invalid_argument("invalid Qwen prompt context");
   return image->prompt;
+}
+
+// Token count of the whole prompt a context describes (0: unknown).
+std::size_t QwenPromptTokens(
+    const std::shared_ptr<const TextPromptContext>& context) {
+  if (!context)
+    return 0;
+  if (const auto* text = dynamic_cast<const QwenTextContext*>(context.get()))
+    return text->prompt_tokens;
+  if (const auto* image = dynamic_cast<const QwenImageContext*>(context.get()))
+    return image->prompt_tokens;
+  return 0;
 }
 
 inline std::string_view ChatRoleName(tokenization::ChatRole role) {
@@ -358,6 +386,14 @@ public:
     return window != 0 && horizon > window
                ? static_cast<std::uint32_t>(horizon - window)
                : 0U;
+  }
+
+  /// Token count of the whole prompt of the current request (0: unknown).
+  void set_prompt_tokens(std::size_t tokens) noexcept {
+    prompt_tokens_ = tokens;
+  }
+  [[nodiscard]] std::size_t prompt_tokens() const noexcept {
+    return prompt_tokens_;
   }
 
   void set_draft_context_horizon(std::size_t position) noexcept {
@@ -693,6 +729,7 @@ private:
   models::qwen::ContinuationAdapter* adapter_{};
   cache::Slot* slot_{};
   std::size_t draft_context_horizon_{0};
+  std::size_t prompt_tokens_{0};
   std::vector<TextRunnerToken> sequence_;
   std::size_t position_{0};
   std::optional<TextRunnerToken>& frontier_;
@@ -738,6 +775,22 @@ private:
   hip::QwenGpuExecutor& executor_;
 };
 
+// Tells the session's executor where the whole prompt of one prefill step
+// ends, so block-sparse attention counts its dense tail from there.
+class SparsePromptScope {
+public:
+  SparsePromptScope(hip::QwenGpuExecutor& executor, std::size_t prompt_end)
+      : executor_(executor) {
+    executor_.SetSparsePromptEnd(prompt_end);
+  }
+  ~SparsePromptScope() { executor_.SetSparsePromptEnd(0); }
+  SparsePromptScope(const SparsePromptScope&) = delete;
+  SparsePromptScope& operator=(const SparsePromptScope&) = delete;
+
+private:
+  hip::QwenGpuExecutor& executor_;
+};
+
 // Beside decoders, prompts keep the 4,096-row pass and split it into layer
 // groups: one pass takes about 6.5 s, a decode step about 82 ms.
 constexpr std::size_t kMaxPrefillLayerGroups = 16;
@@ -778,7 +831,12 @@ public:
           auto policy = hip::QwenExecutionPolicy::Production();
           policy.kv_cache_storage = kv_storage;
           return policy;
-        }()) {
+        }()),
+        prefill_alignment_(
+            hip::QwenGpuArena::SparseAttentionApplies(
+                model_->GetConfig(), max_context, execution_policy_)
+                ? hip::detail::kSparseQueryRows
+                : 1) {
     if (!artifact_fingerprint.empty()) {
       component_identity_ = QwenCompatibilityIdentity(
           artifact_fingerprint, draft_artifact_fingerprint, max_context_,
@@ -896,6 +954,9 @@ public:
                 .in_pass_checkpoint = true,
                 .partial_prefill_retention = true,
                 .prefill_rollback = true,
+                // Block-sparse prefill shares a selection per 32-query tile
+                // counted from position 0: passes and checkpoints end on one.
+                .prefill_alignment = prefill_alignment_,
                 .max_in_pass_checkpoints = kMaxInPassCheckpoints,
             },
         .sampling_defaults = QwenSamplingDefaults(model_->GetConfig()),
@@ -1048,8 +1109,10 @@ public:
   void SetPromptContext(
       TextRunnerState& state,
       std::shared_ptr<const TextPromptContext> context) const override {
-    RequireQwenState(state).executor().ConfigureVision(QwenPrompt(context),
-                                                       model_->VisionEncoder());
+    auto& qwen = RequireQwenState(state);
+    qwen.set_prompt_tokens(QwenPromptTokens(context));
+    qwen.executor().ConfigureVision(QwenPrompt(context),
+                                    model_->VisionEncoder());
   }
 
   [[nodiscard]] ext::InitialOutputState InitialOutputState(
@@ -1162,6 +1225,9 @@ public:
     // layers without discarding already completed prompt work.
     auto activity = qwen.BeginPrefill();
     const PrefillYieldScope yield(qwen.executor(), state);
+    // The whole prompt, not the span the pool cut at a checkpoint.
+    const SparsePromptScope sparse_prompt(
+        qwen.executor(), std::max(prompt.size(), qwen.prompt_tokens()));
     try {
       if (offset != qwen.position()) {
         throw std::logic_error(
@@ -1170,8 +1236,11 @@ public:
       if (offset >= prompt.size()) {
         throw std::logic_error("Qwen prefill has no remaining input");
       }
-      max_input_tokens = std::min<std::size_t>(
-          max_input_tokens, qwen.executor().GetMaxPromptBatch());
+      max_input_tokens = AlignedStep(
+          offset,
+          std::min<std::size_t>(max_input_tokens,
+                                qwen.executor().GetMaxPromptBatch()),
+          prompt.size() - offset);
       const std::uint32_t keep_context_from =
           qwen.KeepDraftContextFrom(qwen.TakeDraftContextHorizon());
       if (max_input_tokens != 0 && offset != 0 &&
@@ -1576,6 +1645,19 @@ private:
                        .value_or(hip::kSsmReplayCapacity);
     }
   }
+
+  /// Tokens one prefill step takes from `offset` within `budget`: a step that
+  /// stops before the prompt ends stops on prefill_alignment, as the serving
+  /// runner ends budget-limited ones, so a step that starts from an unaligned
+  /// reused frontier lines the next ones up again.
+  [[nodiscard]] std::size_t AlignedStep(std::size_t offset, std::size_t budget,
+                                        std::size_t remaining) const {
+    if (prefill_alignment_ <= 1 || budget >= remaining)
+      return budget;
+    const std::size_t over = (offset + budget) % prefill_alignment_;
+    return budget > over ? budget - over : budget;
+  }
+
   mutable hip::LoraLeases<const int> leases_;
   hip::ResidentLoraFactors factors_;
   mutable models::qwen::vision::ImageCache image_cache_;
@@ -1588,6 +1670,9 @@ private:
       speculative::DFlashDraftPolicy::kAdaptive};
   std::size_t session_count_;
   hip::QwenExecutionPolicy execution_policy_;
+  /// TextRunnerCapabilities::prefill_alignment: the block-sparse query tile
+  /// when STRYCAST_SPARSE_ATTN applies to this model, 1 otherwise.
+  std::size_t prefill_alignment_;
   /// Rows a lookup copy of a request decoding alone may verify (DFlash).
   std::uint32_t copy_rows_{static_cast<std::uint32_t>(
       hip::QwenGpuExecutor::kMaxWideVerificationRows)};

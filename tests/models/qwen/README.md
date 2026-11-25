@@ -54,8 +54,9 @@ nix develop -c ctest --test-dir build/gpu-test \
   -L qwen -L hip --output-on-failure
 ```
 
-`hip/attention_policy_test.cpp`, `hip/execution_policy_test.cpp`, and
-`gemm_route_test.cpp` exercise pure route selection and do not require a GPU
+`hip/attention_policy_test.cpp`, `hip/execution_policy_test.cpp`,
+`hip/sparse_attention_plan_test.cpp`, and `gemm_route_test.cpp` exercise pure
+route selection and do not require a GPU
 even though they mirror HIP composition. The other files under `hip/` require
 a supported RDNA 3.5 target (`gfx1151` or `gfx1150`).
 
