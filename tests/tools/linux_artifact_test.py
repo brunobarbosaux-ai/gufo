@@ -83,6 +83,19 @@ class ArtifactTest(unittest.TestCase):
         self.assertIn('exec "$root/runtime/ld.so" --library-path "$root/runtime/lib" '
                       '"$here/libexec/ds41_quality_test" "$@"', text)
 
+    def test_module_directory_follows_a_renamed_bundle(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bundle = Path(directory) / 'candidate'
+            (bundle / 'tests').mkdir(parents=True)
+            artifact.launcher(bundle, 'gufo', 'runtime/ld.so', ['runtime/lib', './lib/gufo'], {})
+            artifact.launcher(bundle / 'tests', 'probe', 'runtime/ld.so',
+                              ['runtime/lib', './../lib/gufo'], {}, depth=2)
+            text = (bundle / 'gufo').read_text()
+            nested = (bundle / 'tests/probe').read_text()
+        self.assertIn('--library-path "$root/runtime/lib:$here/lib/gufo"', text)
+        self.assertNotIn('candidate', text)
+        self.assertIn('--library-path "$root/runtime/lib:$here/../lib/gufo"', nested)
+
     def test_missing_library_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             root, manifest = self.fixture(directory)

@@ -92,7 +92,9 @@ def launcher(directory, name, loader, libraries, environment, depth=1):
         # the bundle's executable directory.
         base = '$here' if value.startswith('./') else '$root'
         text += f'export {key}="{base}/{value.removeprefix("./")}"\n'
-    paths = ':'.join('$root/' + path for path in libraries)
+    # Library directories beside the launcher stay relative to it, as above.
+    paths = ':'.join(('$here/' + path.removeprefix('./')) if path.startswith('./') else '$root/' + path
+                     for path in libraries)
     text += f'exec "$root/{loader}" --library-path "{paths}" "$here/libexec/{name}" "$@"\n'
     script.write_text(text)
     script.chmod(0o755)
@@ -163,7 +165,9 @@ def pack(package, revision, destination):
                           and any(path.is_relative_to(runtime_path(dep, root)) for dep in closure)})
     libraries = [preferred] + [path for path in linked if path != preferred]
     if modules.is_dir():
-        libraries.append(destination.relative_to(root).as_posix() + '/lib/gufo')
+        # Beside the launcher: a release renames the executable directory, so a
+        # path through its CI name would leave the XRT module unfound.
+        libraries.append('./lib/gufo')
     libraries += [path for path in directories if path not in libraries]
     environment = {}
     for dependency in closure:
@@ -198,7 +202,9 @@ def pack(package, revision, destination):
             # Paths beside the executable are one level up from tests/.
             beside = {key: './../' + value.removeprefix('./') if value.startswith('./') else value
                       for key, value in environment.items()}
-            launcher(destination / 'tests', test.name, loader, libraries, beside, depth=2)
+            nested = ['./../' + path.removeprefix('./') if path.startswith('./') else path
+                      for path in libraries]
+            launcher(destination / 'tests', test.name, loader, nested, beside, depth=2)
             with test.open('rb') as file:
                 checksums[test.name] = hashlib.file_digest(file, 'sha256').hexdigest()
     executable = destination / 'libexec/gufo'
@@ -236,8 +242,10 @@ def verify(source, revision):
     if version != manifest['version'] or not version.splitlines()[0].endswith(f'({revision[:7]})'):
         raise ValueError('Linux binary has the wrong revision')
     root = source.parent
+    search = ':'.join(str(source / path) if path.startswith('./') else str(root / path)
+                      for path in manifest['libraries'])
     linked = output(str(root / manifest['loader']), '--library-path',
-                    ':'.join(str(root / path) for path in manifest['libraries']),
+                    search,
                     '--list', str(source / 'libexec/gufo'))
     if '=> /nix/store/' in linked or 'not found' in linked:
         raise ValueError('Linux binary depends on an unbundled runtime library')
@@ -248,7 +256,7 @@ def verify(source, revision):
     tests = [source / 'tests/libexec' / name for name in sorted(manifest.get('tests', {}))]
     for module in [*sorted((source / 'lib/gufo').glob('*.so')), *tests]:
         linked = output(str(root / manifest['loader']), '--library-path',
-                        ':'.join(str(root / path) for path in manifest['libraries']),
+                        search,
                         '--list', str(module))
         if '=> /nix/store/' in linked or 'not found' in linked:
             raise ValueError(f'{module.name} depends on an unbundled runtime library')
