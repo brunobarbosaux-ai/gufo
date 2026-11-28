@@ -560,6 +560,10 @@ gufo::mem::StateDeclaration QwenGpuArena::DeclareState(
   gufo::mem::StateDeclaration state(kKvTileRows);
   const std::size_t planes =
       CheckedMultiply(2, config.FullAttentionLayerCount());
+  // A config with no full-attention layers (recurrent layers only) has no
+  // K/V and declares no buffer: the core rejects a region without rows.
+  if (planes == 0)
+    return state;
   (void)state.Context(
       {.row_bytes =
            token_major
@@ -1044,11 +1048,14 @@ QwenGpuArena::QwenGpuArena(const core::ModelConfig& config,
     if (!state_)
       throw std::runtime_error("Qwen K/V allocation failed: " + kv_error);
     account_ = state_->account();
-    kv_region_ = state_->region(0);
-    if (token_major_kv)
-      d_attention_kv_f16 = kv_region_->data();
-    else
-      d_kv_cache = static_cast<float*>(kv_region_->data());
+    // No region without full-attention layers; EnsureKvRows skips it.
+    if (config_.FullAttentionLayerCount() > 0) {
+      kv_region_ = state_->region(0);
+      if (token_major_kv)
+        d_attention_kv_f16 = kv_region_->data();
+      else
+        d_kv_cache = static_cast<float*>(kv_region_->data());
+    }
 
     if (SparseAttentionApplies(config_, max_context_, policy_)) {
       // Selection sizes and thresholds are the constants of

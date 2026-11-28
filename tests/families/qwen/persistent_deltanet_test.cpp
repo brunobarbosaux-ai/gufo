@@ -108,6 +108,9 @@ void TestArenaRestoresOnlyMutableRecurrentState() {
   HIP_CHECK(hipMemcpy(arena.d_ssm_deltanet_state, deltanet_initial.data(),
                       deltanet_initial.size() * sizeof(float),
                       hipMemcpyHostToDevice));
+  // K/V rows are mapped on demand (#1308): back every position first, as
+  // every writer does.
+  arena.EnsureKvRows(config.context_length);
   HIP_CHECK(hipMemcpy(arena.d_kv_cache, kv_initial.data(),
                       kv_initial.size() * sizeof(float),
                       hipMemcpyHostToDevice));

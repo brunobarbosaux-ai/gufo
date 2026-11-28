@@ -108,14 +108,14 @@ if(TARGET strycast_q35_kernels)
   # Flash-Next's MMQ library and routed-expert kernels, as in its extension.cmake.
   set(MMQ ${Q35}/fnext/kernels/rocm/mmq)
   set(MMQ_SOURCES ${MMQ}/qfn_ggml_stubs.hip.cpp ${MMQ}/qfn_mmq.hip.cpp ${MMQ}/mmid.hip.cpp
-    ${MMQ}/mmvq.hip.cpp ${MMQ}/moe_wave64.hip.cpp ${MMQ}/quantize.hip.cpp)
+    ${MMQ}/mmvq.hip.cpp ${MMQ}/moe_wave32.hip.cpp ${MMQ}/quantize.hip.cpp)
   set(FNK_SOURCES ${Q35}/fnext/kernels/rocm/kernels.hip.cpp ${Q35}/fnext/kernels/rocm/w8a8_wave64.hip)
   target_sources(strycast_q35_kernels PRIVATE ${MMQ_SOURCES} ${FNK_SOURCES})
   set_source_files_properties(${MMQ_SOURCES} ${FNK_SOURCES} PROPERTIES LANGUAGE HIP)
   set_property(SOURCE ${MMQ_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS GGML_HIP_NO_VMM)
   set_property(SOURCE ${MMQ_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
     -O3 -ffast-math -fno-finite-math-only -Wno-unused-value -Wno-unused-command-line-argument)
-  set_property(SOURCE ${MMQ}/moe_wave64.hip.cpp ${Q35}/fnext/kernels/rocm/w8a8_wave64.hip
+  set_property(SOURCE ${Q35}/fnext/kernels/rocm/w8a8_wave64.hip
     APPEND PROPERTY COMPILE_OPTIONS -mwavefrontsize64)
   set_property(SOURCE ${FNK_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS QFN_ROCM_BUILD=1)
   set_property(SOURCE ${FNK_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
@@ -208,7 +208,6 @@ gufo_extension_target(
 gufo_extension_hip_sources(strycast_q35_hip
   SOURCES
     q35/model/hip/attention.hip
-    q35/model/hip/batched_ssm.hip
 )
 
 install(FILES "${GUFO_EXTENSION_BUILD_ROOT}/LICENSE"

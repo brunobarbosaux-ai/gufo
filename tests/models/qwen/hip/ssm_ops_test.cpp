@@ -588,6 +588,10 @@ void TestBf16RecurrentMemoryAndSnapshot() {
   constexpr std::uint32_t small_context = 32;
   gufo::hip::QwenGpuArena fp32_arena(small, small_context, fp32_policy);
   gufo::hip::QwenGpuArena bf16_arena(small, small_context, bf16_policy);
+  // K/V rows are mapped on demand (#1308): a snapshot reads the rows it
+  // saves, so back them first, as a written context would be.
+  fp32_arena.EnsureKvRows(small_context);
+  bf16_arena.EnsureKvRows(small_context);
   auto fp32_snapshot = fp32_arena.SaveSnapshot(7);
   auto bf16_snapshot = bf16_arena.SaveSnapshot(7);
   if (bf16_snapshot->RecurrentStateStorage() !=

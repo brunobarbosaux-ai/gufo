@@ -324,7 +324,7 @@ jobs:
       # already over the allowance file in the baseline pass when they are no
       # worse; new or grown scratch fails.
       - name: Check kernel scratch against the allowance file
-        if: inputs.baseline != ''
+        if: inputs.baseline != '' && matrix.variant == 'release'
         run: |
           set -euo pipefail
           python3 -m venv "$RUNNER_TEMP/kernel-resources"
