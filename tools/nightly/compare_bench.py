@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compare a night's model-bench artifacts with the committed ones.
 
-Usage: compare_bench.py [--set-aside FILE] LABEL COMMITTED_DIR NEW_DIR [LABEL COMMITTED_DIR NEW_DIR ...]
+Usage: compare_bench.py [--set-aside FILE | --against-base] LABEL COMMITTED_DIR NEW_DIR [LABEL COMMITTED_DIR NEW_DIR ...]
 
 Prints the nightly report's benchmark section and exits 1 on a regression past
 the tolerance or on a speculative output that differs from AR.
@@ -12,6 +12,9 @@ regression move to NEW_DIR/first and FILE lists the tables to measure again, one
 bench-arhash.json is the AR reference config run.sh writes). The next comparison
 keeps the best measurement of each value, from NEW_DIR, NEW_DIR/first and
 NEW_DIR/again (an extra single-user or multi-user MTP measurement).
+
+With --against-base, COMMITTED_DIR holds the base bundle's artifacts from the
+same night instead of committed ones, and the section is titled accordingly.
 """
 
 import json
@@ -145,14 +148,17 @@ def exactness(new_dir):
 
 
 def main(args):
-    set_aside = None
+    set_aside, against_base = None, False
     if args[:1] == ['--set-aside']:
         set_aside, args = Path(args[1]), args[2:]
+    elif args[:1] == ['--against-base']:
+        against_base, args = True, args[1:]
     if not args or len(args) % 3:
         sys.exit(__doc__)
     failed, retry = False, []
-    print('### Benchmarks\n')
-    print(f'Against the committed artifacts. Tolerance: {AR_TOLERANCE:.0%} for single-user AR, '
+    print('### Short-context benchmarks\n' if against_base else '### Benchmarks\n')
+    against = ('the base bundle, measured the same night' if against_base else 'the committed artifacts')
+    print(f'Against {against}. Tolerance: {AR_TOLERANCE:.0%} for single-user AR, '
           f'{SPECULATIVE_TOLERANCE:.0%} for speculative and multi-user tables, '
           f'{LOADING_TOLERANCE[0]:.0%} or {LOADING_TOLERANCE[1]:.0f} s for loading, '
           f'{MEMORY_TOLERANCE_GIB} GiB for memory.\n')
@@ -172,6 +178,11 @@ def main(args):
                 missing.append(path.name)
                 continue
             before, after = metrics(path.name, load(reference)), metrics(path.name, load(path))
+            if against_base:
+                # The base bundle is measured as often as the head: keep its best too.
+                for earlier in EARLIER:
+                    if (committed / earlier / path.name).exists():
+                        before = best(metrics(path.name, load(committed / earlier / path.name)), before)
             measured = [new / earlier / path.name for earlier in EARLIER]
             measured = [earlier for earlier in measured if earlier.exists()]
             for earlier in measured:
@@ -198,10 +209,15 @@ def main(args):
         print(f'#### {label}: {verdict}\n')
         print(f'{compared} values compared; {checked} speculative completions checked against AR, '
               f'{len(problems)} differ.\n')
-        if measured_twice:
+        if against_base:
+            # run.sh measures every short table twice on each side by design.
+            if measured_twice:
+                print('Each table measured twice on each side, keeping the best value.\n')
+        elif measured_twice:
             print('Measured again after a first regression, keeping the best value: '
                   + ', '.join(f'`{name}` ({count} times)' for name, count in measured_twice) + '\n')
-        header = '| Table | Row | Metric | Committed | Tonight | Change |\n| --- | --- | --- | ---: | ---: | ---: |'
+        before_label = 'Base' if against_base else 'Committed'
+        header = f'| Table | Row | Metric | {before_label} | Tonight | Change |\n| --- | --- | --- | ---: | ---: | ---: |'
         if regressions:
             print('Regressions:\n\n' + header + '\n' + '\n'.join(regressions) + '\n')
         if improvements:

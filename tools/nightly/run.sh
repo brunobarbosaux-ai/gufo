@@ -12,6 +12,7 @@
 #   --out          results: result.json, report.md, logs/
 #   --deadline     local time after which phases still pending are skipped
 #   --phases       the phases to run, for a manual run; a night runs all three
+#                  (short_benchmarks alone runs the short-context part of benchmarks)
 #
 # result.json holds {"state": "success" | "failure", "description": ...}; the
 # launcher turns it into the commit status and the promotion PR comment.
@@ -188,14 +189,12 @@ functional() {
     return
   fi
   # The planner picks models from changed paths; these two select every model.
-  # The revisions are recorded for the report, as for a pull request.
+  # filter_plan.py keeps Strycast's nightly models (the report names the others
+  # as not run) and records the revisions, as for a pull request.
   if ! python3 "$src/tests/functional/devlab_plan.py" nightly/full src/models/qwen/engine.cpp --tier full \
        --output "$out/functional-plan.json" > "$out/logs/functional-plan.log" 2>&1 ||
-     ! python3 -c 'import json, sys
-path, base, head = sys.argv[1:]
-plan = json.load(open(path))
-plan.update(base=base, head=head)
-open(path, "w").write(json.dumps(plan, indent=2) + "\n")' "$out/functional-plan.json" "$base_revision" "$sha"; then
+     ! python3 "$src/tools/nightly/filter_plan.py" "$out/functional-plan.json" "$base_revision" "$sha" \
+       >> "$out/logs/functional-plan.log" 2>&1; then
     fail "functional plan"
     return
   fi
@@ -351,6 +350,65 @@ PY
   done < "$out/bench-retry.txt"
   measuring_again=
   python3 "$src/tools/nightly/compare_bench.py" "${groups[@]}" >> "$report" || fail "benchmark regressions"
+  short_benchmarks
+}
+
+# The other models Strycast serves, Qwen3.8 27B and Flash-Next, at short context
+# only: depths up to 4096 and up to 4 users. The same speed as the base bundle
+# the same night, and speculative outputs equal to AR, are enough for them; the
+# long-context rows stay with the 35B and Ornith. Each table is measured on the
+# base bundle, then on this commit.
+short_benchmarks() {
+  local py="env GUFO_HIP_LIBRARY=$ROCM_PATH/lib/libamdhip64.so $TOOLCHAIN/run-rocm10.sh $BENCH_PYTHON"
+  local art=$out/bench groups=()
+  short_model() { # label docs-id speculative-mode table-suffix model-bench-arguments...
+    local label=$1 model=$2 spec=$3 suffix=$4 config=$out/short-$2 entry arm bin file
+    shift 4
+    python3 "$src/tools/nightly/short_config.py" "$src/docs/internal/models/$model/artifacts/bench.json" \
+      "$config" "$spec" || { fail "benchmark $label configuration"; return; }
+    log "$label short-context benchmarks"
+    # Each table but the AR hash one is measured twice on each bundle, in turn,
+    # and the better value of each side counts (compare_bench.py reads the
+    # first pass from again/): single-user rows are one sample each, and
+    # Flash-Next MTP rows moved up to 25% between two runs.
+    local passes pass dir marker
+    for entry in arhash:multi-$spec short:single-ar short:single-$spec short:multi-$spec; do
+      file=$config.json passes=2
+      [ "${entry%%:*}" = arhash ] && file=$config-arhash.json passes=1
+      for ((pass = 1; pass <= passes; pass++)); do
+        late "$label ${entry#*:} benchmark" && return
+        for arm in base head; do
+          bin=$head_gufo
+          [ $arm = base ] && bin=$base_gufo
+          dir=$art/$model-$arm marker=$art/$model-$arm.pass
+          mkdir -p "$dir/again"
+          touch "$marker"
+          $py tools/bench/model-bench.py --model "$model" --gufo "$bin" --config "$file" \
+            --artifacts-dir "$dir" --log-dir "$out/logs/bench-$arm" "$@" \
+            run --target gufo --table "${entry#*:}$suffix" >> "$out/logs/bench.log" 2>&1 ||
+            fail "benchmark $label ${entry#*:} ($arm)"
+          if [ "$pass" -lt "$passes" ]; then
+            find "$dir" -maxdepth 1 -name '*-gufo*.json' -newer "$marker" -exec mv -f {} "$dir/again/" \;
+          fi
+        done
+      done
+    done
+    groups+=("$label" "$art/$model-base" "$art/$model-head")
+  }
+  cd "$src" || return
+  if [ -f "${QWEN27_GGUF:-}" ] && [ -f "${QWEN27_DFLASH:-}" ]; then
+    short_model "Qwen3.8 27B Q4" qwen3.8-27b dflash2 -q4 --gguf "q4=$QWEN27_GGUF" --draft "$QWEN27_DFLASH"
+  else
+    fail "Qwen3.8 27B benchmarks: QWEN27_GGUF or QWEN27_DFLASH is missing"
+  fi
+  if [ -f "${FLASH_NEXT_GGUF:-}" ] && [ -f "${FLASH_NEXT_MTP:-}" ]; then
+    short_model "Flash-Next Q4" qwen3.8-flash-next mtp "" --gguf "$FLASH_NEXT_GGUF" --mtp "$FLASH_NEXT_MTP"
+  else
+    fail "Flash-Next benchmarks: FLASH_NEXT_GGUF or FLASH_NEXT_MTP is missing"
+  fi
+  [ ${#groups[@]} -gt 0 ] || return
+  python3 "$src/tools/nightly/compare_bench.py" --against-base "${groups[@]}" >> "$report" ||
+    fail "short-context benchmark regressions"
 }
 
 for i in "${!phases[@]}"; do

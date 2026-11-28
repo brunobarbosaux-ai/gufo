@@ -17,7 +17,9 @@ promotion to `main` is ready to merge in the morning. The host's launcher
 2. **Gufo's functional suite.** The full tier on Gufo's own models
    (Flash-Next, 27B, Embedding Gemma 2, Qwen3 ASR and the three TTS
    variants), using the `staging` bundle, with server phases timed against
-   the `main` bundle. A model whose phases come out slower in both paired
+   the `main` bundle. [`filter_plan.py`](filter_plan.py) keeps exactly these
+   models: models Gufo adds later and the NPU modes (the host boots with
+   `amd_iommu=off`, so the NPU cannot be opened) are listed as not run. A model whose phases come out slower in both paired
    repeats is timed again with six repeats by
    [`retime_functional.py`](retime_functional.py), and that timing counts:
    some startup phases are bimodal on either binary, so two repeats can both
@@ -40,6 +42,12 @@ promotion to `main` is ready to merge in the morning. The host's launcher
    repetitive workload now gives each user its own prompt, which holds within
    3%; the mixed workload still sends one prompt to all. An artifact a later
    run does not write keeps an earlier measurement.
+4. **Short-context benchmarks.** The other models Strycast serves, Qwen3.8
+   27B Q4 with DFlash2 and Flash-Next Q4 with MTP, at depths up to 4096 and
+   up to 4 users only ([`short_config.py`](short_config.py)). Each table is
+   measured on the `main` bundle, then on `staging`, the same night. The
+   night fails past the same tolerances, or when a speculative completion
+   differs from AR. Long contexts stay with the 35B and Ornith.
 
 Phases still pending at 05:45 are skipped, which fails the night, so the host
 is back in production by 06:00.
@@ -71,5 +79,6 @@ picks some of `gpu_tests`, `functional` and `benchmarks`.
 | `Q35_Q4`, `Q35_Q6`, `Q35_Q8`, `Q35_Q4KM`, `Q35_DRAFT` | Qwen3.6 35B-A3B files and its DFlash2 draft, as in its guide |
 | `ORNITH_GGUF` | Ornith 1.5 122B Q4_K_M |
 | `QWEN27_GGUF`, `QWEN27_DFLASH` | Qwen3.8 27B UD-Q4_K_XL and its DFlash2 draft |
+| `FLASH_NEXT_GGUF`, `FLASH_NEXT_MTP` | Qwen3.8 Flash-Next UD-Q4_K_XL (first shard) and its shared Q8_0 MTP head |
 | `EMBEDDING_ROOT`, `ASR_ROOT` | Embedding Gemma 2 and Qwen3 ASR snapshots |
 | `FUNCTIONAL_ASSETS` | JSON mapping each `tests/functional/devlab.json` asset to its directory |
