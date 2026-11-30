@@ -20,8 +20,9 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(mem_region_test PRIVATE gufo_mem_hip)
   target_compile_options(mem_region_test PRIVATE -UNDEBUG)
   add_test(NAME mem_region_test COMMAND mem_region_test)
+  # Lending is opt-in in Strycast (src/core/hip/state_page_pool.cpp).
   set_tests_properties(mem_region_test PROPERTIES
-    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120)
+    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120 ENVIRONMENT STRYCAST_STATE_LENDING=1)
   add_executable(mem_session_state_test session_state_test.cpp)
   set_source_files_properties(session_state_test.cpp PROPERTIES LANGUAGE HIP)
   target_link_libraries(mem_session_state_test PRIVATE gufo_mem_hip)
@@ -88,12 +89,14 @@ if (ENGINE_ENABLE_HIP)
   target_link_libraries(mem_cache_lending_test PRIVATE gufo_cache_hip gufo_mem_hip)
   target_compile_options(mem_cache_lending_test PRIVATE -UNDEBUG)
   add_test(NAME mem_cache_lending_test COMMAND mem_cache_lending_test)
+  # Lending is opt-in in Strycast (src/core/hip/state_page_pool.cpp).
   set_tests_properties(mem_cache_lending_test PROPERTIES
-    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120)
+    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120 ENVIRONMENT STRYCAST_STATE_LENDING=1)
   add_executable(mem_cache_surrender_test cache_surrender_test.cpp)
   target_link_libraries(mem_cache_surrender_test PRIVATE gufo_cache_hip gufo_mem_hip)
   target_compile_options(mem_cache_surrender_test PRIVATE -UNDEBUG)
   add_test(NAME mem_cache_surrender_test COMMAND mem_cache_surrender_test)
+  # Lending is opt-in in Strycast (src/core/hip/state_page_pool.cpp).
   set_tests_properties(mem_cache_surrender_test PROPERTIES
-    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120)
+    LABELS "mem;hip;gpu;rdna35" TIMEOUT 120 ENVIRONMENT STRYCAST_STATE_LENDING=1)
 endif()

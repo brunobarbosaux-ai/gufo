@@ -218,7 +218,13 @@ PagePool::PagePool(int device, std::function<bool(std::uint64_t)> may_create,
   const auto memory = platform::QueryHostMemory();
   if (hipMemGetInfo(&heap_free, &heap_total) != hipSuccess)
     (void)hipGetLastError();
-  exportable_ = HeapCoversHost(heap_total, memory ? memory->total_bytes : 0) &&
+  // Strycast: lending is opt-in (STRYCAST_STATE_LENDING=1). With exportable
+  // state pages, Flash-Next MTP prefill swings to 1,000-1,500 tok/s at depth
+  // 4096 against a steady 1,670-1,690 with the cache on pinned host pages (and
+  // on Gufo before #1251), and MTP decode sometimes drops below AR's.
+  const char* lending = std::getenv("STRYCAST_STATE_LENDING");
+  exportable_ = lending != nullptr && lending[0] == '1' &&
+                HeapCoversHost(heap_total, memory ? memory->total_bytes : 0) &&
                 SupportsExport(prop_);
   if (exportable_) {
     prop_.requestedHandleType = hipMemHandleTypePosixFileDescriptor;
