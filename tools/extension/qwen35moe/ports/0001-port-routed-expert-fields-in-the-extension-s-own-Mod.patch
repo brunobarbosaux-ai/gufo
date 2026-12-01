@@ -87,7 +87,7 @@ index c5c51fc..c4916b4 100644
 @@ -9,7 +9,7 @@
  #include <exception>
  #include <functional>
- #include <gufo/ext/families/qwen/text/tokenizer.hpp>
+ #include "q35/family/text/tokenizer.hpp"
 -#include <gufo/ext/model_config.hpp>
 +#include "q35/family/config/model_config.hpp"
  #include <memory>

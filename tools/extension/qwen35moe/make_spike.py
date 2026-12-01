@@ -59,12 +59,16 @@ def rewrite(match):
     return match.group(0)
 
 inc = re.compile(r'#include ["<](src/[^">]+)[">]')
+# Gufo's public Qwen family headers only forward to src/families/qwen; the
+# extension has its own copy of the family (in strycast::), so use that.
+family_inc = re.compile(r'#include [<"]gufo/ext/families/qwen/([^">]+)[">]')
 for f in out.rglob("*"):
     if f.is_file() and f.suffix in {".cpp", ".hpp", ".h", ".hip", ".cuh", ".inc", ".def"}:
         text = f.read_text()
         # Unused in the copied drivers; the comparator is a private test library.
         text = text.replace('#include "src/testing/compare/logit_comparator.hpp"\n', "")
         new = inc.sub(rewrite, text)
+        new = family_inc.sub(lambda m: f'#include "q35/family/{m.group(1)}"', new)
         new = new.replace("gufo/ext/generated/qwen_constants.hpp",
                           f"gufo/ext/generated/{NAME}_constants.hpp")
         new = new.replace("extension_qwen::kProvider_qwen27_q4",
