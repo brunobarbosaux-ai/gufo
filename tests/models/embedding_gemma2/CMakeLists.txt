@@ -19,10 +19,12 @@ set_tests_properties(embedding_gemma2_loader_test PROPERTIES
   LABELS "cpu;models;embedding-gemma2;loader;safetensors;external-model"
   SKIP_RETURN_CODE 77)
 
+# The library's NPU encoders use gufo_npu, which the executables that link
+# gufo_core get from it.
 if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_executable(embedding_gemma2_attention_hip_test attention_hip_test.cpp)
   target_link_libraries(embedding_gemma2_attention_hip_test PRIVATE
-    gufo_embedding_gemma2_hip hip::host)
+    gufo_embedding_gemma2_hip gufo_npu hip::host)
   add_test(NAME embedding_gemma2_attention_hip_test
     COMMAND embedding_gemma2_attention_hip_test)
   set_tests_properties(embedding_gemma2_attention_hip_test PROPERTIES
@@ -32,7 +34,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
 
   add_executable(embedding_gemma2_encoder_hip_test encoder_hip_test.cpp)
   target_link_libraries(embedding_gemma2_encoder_hip_test PRIVATE
-    gufo_embedding_gemma2_hip gufo_embedding_gemma2_reference hip::host)
+    gufo_embedding_gemma2_hip gufo_npu gufo_embedding_gemma2_reference hip::host)
   add_test(NAME embedding_gemma2_encoder_hip_test
     COMMAND embedding_gemma2_encoder_hip_test)
   set_tests_properties(embedding_gemma2_encoder_hip_test PROPERTIES
@@ -43,7 +45,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
   add_executable(embedding_gemma2_embedding_golden_hip_test
     embedding_golden_hip_test.cpp)
   target_link_libraries(embedding_gemma2_embedding_golden_hip_test PRIVATE
-    gufo_embedding_gemma2_hip hip::host)
+    gufo_embedding_gemma2_hip gufo_npu hip::host)
   target_compile_definitions(embedding_gemma2_embedding_golden_hip_test PRIVATE
     GUFO_EMBEDDING_GEMMA2_EMBEDDING_GOLDEN="${PROJECT_SOURCE_DIR}/tests/fixtures/embedding_gemma2/embedding_golden.json")
   add_test(NAME embedding_gemma2_embedding_golden_hip_test
@@ -55,7 +57,7 @@ if (ENGINE_ENABLE_HIP AND TARGET gufo_embedding_gemma2_hip)
 
   add_executable(embedding_gemma2_gemm_bench_hip_test gemm_bench_hip_test.cpp)
   target_link_libraries(embedding_gemma2_gemm_bench_hip_test PRIVATE
-    gufo_embedding_gemma2_hip hip::host roc::hipblaslt)
+    gufo_embedding_gemma2_hip gufo_npu hip::host roc::hipblaslt)
   add_test(NAME embedding_gemma2_gemm_bench_hip_test
     COMMAND embedding_gemma2_gemm_bench_hip_test)
   set_tests_properties(embedding_gemma2_gemm_bench_hip_test PROPERTIES

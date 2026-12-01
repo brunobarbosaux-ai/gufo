@@ -49,8 +49,9 @@ promotion to `main` is ready to merge in the morning. The host's launcher
    night fails past the same tolerances, or when a speculative completion
    differs from AR. Long contexts stay with the 35B and Ornith.
 
-Phases still pending at 05:45 are skipped, which fails the night, so the host
-is back in production by 06:00.
+Phases still pending at the host's deadline (08:00, `NIGHTLY_DEADLINE` in the
+launcher's environment) are skipped, which fails the night, so the host is back
+in production soon after.
 
 The launcher then reports to GitHub:
 
