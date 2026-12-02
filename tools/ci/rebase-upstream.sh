@@ -75,9 +75,16 @@ fi
 git show "$sha:README.md" | tr '\n' ' ' | grep -q "currently Gufo $new_tag" ||
   fail "README.md does not say 'currently Gufo $new_tag'."
 
-# Every Strycast commit must survive the rebase; new ones are allowed.
+# Every Strycast commit must survive the rebase; new ones are allowed. A
+# commit the new base makes obsolete may be dropped only on purpose: a commit
+# of the rebase names it in a "Drops: <subject>" trailer and says why.
 subjects() { git log --no-merges --format=%s "$1..$2" | sort -u; }
-dropped=$(comm -23 <(subjects "$old_ref" "$old") <(subjects "$new_ref" "$sha"))
+kept() {
+  { subjects "$1" "$2"
+    git log --no-merges --format='%(trailers:key=Drops,valueonly)' "$1..$2" | sed '/^$/d'
+  } | sort -u
+}
+dropped=$(comm -23 <(subjects "$old_ref" "$old") <(kept "$new_ref" "$sha"))
 [ -z "$dropped" ] || fail "commits missing after the rebase: $(tr '\n' ';' <<<"$dropped")"
 
 # The checks the target branch requires must have passed on this commit. A
