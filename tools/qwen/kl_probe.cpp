@@ -27,7 +27,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 

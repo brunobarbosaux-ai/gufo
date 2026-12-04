@@ -13,7 +13,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;

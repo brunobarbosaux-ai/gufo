@@ -12,7 +12,7 @@
 #include <hip/hip_runtime.h>
 
 #include "qfn_mmq.h"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"

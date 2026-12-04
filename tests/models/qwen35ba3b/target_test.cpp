@@ -14,12 +14,12 @@
 #include <string>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/models/qwen/forward.hpp"
 #include "src/models/qwen/generator.hpp"
 #include "src/models/qwen/hip/executor.hpp"
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace {
 using Token = gufo::tokenization::TokenId;

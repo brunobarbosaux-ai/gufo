@@ -18,9 +18,9 @@
 #include <vector>
 
 #include "qfn_mmq.h"
-#include "src/core/gguf_reader.hpp"
-#include "src/core/model_config.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/model/model_config.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/ops/norm_residual.hpp"
