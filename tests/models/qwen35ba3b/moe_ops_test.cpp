@@ -18,18 +18,18 @@
 #include <vector>
 
 #include "qfn_mmq.h"
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
-#include "src/runtime/model/model_config.hpp"
-#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/ops/norm_residual.hpp"
 #include "src/families/qwen/kernels/ops/routed_f16.hpp"
 #include "src/families/qwen/kernels/ops/ssm.hpp"
 #include "src/families/qwen/kernels/ops/swiglu.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/modules/moe.hpp"
 #include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
+#include "src/runtime/model/model_config.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
 #include "tests/models/qwen/hip/support/device_buffer.hpp"
 
