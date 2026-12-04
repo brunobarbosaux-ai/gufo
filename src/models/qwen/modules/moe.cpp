@@ -15,7 +15,7 @@ QwenTensorRef ExpertSlice(const QwenTensorRef& stacked, std::uint32_t expert,
                           std::size_t rows, std::size_t cols) noexcept {
   const std::size_t per_expert_elements = rows * cols;
   const std::size_t per_expert_bytes =
-      gufo::quant::EncodedSizeBytes(stacked.type, per_expert_elements);
+      gufo::core::EncodedSizeBytes(stacked.type, per_expert_elements);
   return {.data = static_cast<const std::uint8_t*>(stacked.data) +
                   static_cast<std::size_t>(expert) * per_expert_bytes,
           .type = stacked.type,
