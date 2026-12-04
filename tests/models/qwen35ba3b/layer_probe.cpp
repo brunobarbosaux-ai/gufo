@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "qfn_mmq.h"
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/ops/swiglu.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/forward.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/modules/moe.hpp"

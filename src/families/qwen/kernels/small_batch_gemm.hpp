@@ -9,8 +9,8 @@
 #include <limits>
 #include <type_traits>
 
-#include "src/runtime/hip/occupancy.hpp"
 #include "src/families/qwen/hip_common/quant_ops.hpp"
+#include "src/runtime/hip/occupancy.hpp"
 
 namespace gufo::hip {
 

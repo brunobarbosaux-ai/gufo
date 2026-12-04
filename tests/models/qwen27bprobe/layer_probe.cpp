@@ -11,8 +11,8 @@
 #include <string>
 #include <vector>
 
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/families/qwen/text/tokenizer.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/forward.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 

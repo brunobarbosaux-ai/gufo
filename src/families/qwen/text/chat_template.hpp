@@ -12,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-#include <gufo/ext/text.hpp>
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/model/reasoning.hpp"

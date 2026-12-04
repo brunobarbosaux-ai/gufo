@@ -22,9 +22,9 @@
 #include <vector>
 
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
+#include "src/families/qwen/text/chat_template.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/formats/json/cpp/json.hpp"
-#include "src/families/qwen/text/chat_template.hpp"
 
 namespace gufo::tokenization {
 

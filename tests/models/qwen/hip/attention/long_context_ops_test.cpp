@@ -14,6 +14,8 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
+#include <gufo/ext/experimental/hip_utils.hpp>
+
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/models/qwen/modules/ffn.hpp"
@@ -23,7 +25,6 @@
 #include "src/models/qwen/modules/quant_gemm.hpp"
 #include "src/models/qwen/modules/residual.hpp"
 #include "src/runtime/hip/detail/hip_graph_decode_executor.hpp"
-#include <gufo/ext/experimental/hip_utils.hpp>
 #include "src/runtime/hip/managed_alloc.hpp"
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/bfloat16.hpp"

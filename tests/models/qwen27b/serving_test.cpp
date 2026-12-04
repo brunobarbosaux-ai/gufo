@@ -17,7 +17,6 @@
 #include <utility>
 #include <vector>
 
-#include "src/runtime/speculative/speculative_verifier.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/generator.hpp"
@@ -25,6 +24,7 @@
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/runner.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/speculative/speculative_verifier.hpp"
 #include "src/serving/text/inference_backend.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
 #include "tests/support/temporary_directory.hpp"
