@@ -30,7 +30,7 @@ for line in (here / "ext-public-map.txt").read_text().splitlines():
     src, pub = line.split()
     public.setdefault(src, pub)
 # Reached through the public image header (src/ext/image.hpp includes it).
-public["src/core/image.hpp"] = "gufo/ext/image.hpp"
+public["src/formats/image/image.hpp"] = "gufo/ext/image.hpp"
 
 skip = re.compile(r"(^|/)(CMakeLists\.txt|extension\.(json|cmake)|library\.json|functional/|README\.md)")
 # Flash-Next sources other than its kernels are copied for their headers only.
@@ -42,6 +42,10 @@ with tarfile.open(fileobj=io.BytesIO(tar)) as t:
             if m.name.startswith(old):
                 rel = m.name[len(old):]
                 if skip.search(rel):
+                    break
+                # Gufo's kernel bench and NPU decoder live in the Qwen family
+                # since v0.40; the extension uses neither.
+                if old == "src/families/qwen/" and rel.startswith(("bench/", "npu/")):
                     break
                 dst = out / new / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
@@ -68,7 +72,7 @@ for f in out.rglob("*"):
     if f.is_file() and f.suffix in {".cpp", ".hpp", ".h", ".hip", ".cuh", ".inc", ".def"}:
         text = f.read_text()
         # Unused in the copied drivers; the comparator is a private test library.
-        text = text.replace('#include "src/testing/compare/logit_comparator.hpp"\n', "")
+        text = text.replace('#include "src/tooling/logit_compare/logit_comparator.hpp"\n', "")
         new = inc.sub(rewrite, text)
         new = family_inc.sub(lambda m: f'#include "q35/family/{m.group(1)}"', new)
         new = new.replace("gufo/ext/generated/qwen_constants.hpp",
