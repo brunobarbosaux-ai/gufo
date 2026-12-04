@@ -76,6 +76,20 @@ python3 -m venv "$venv" &&
   "$venv/bin/pip" -q install -r "$src/tests/functional/requirements.txt" zstandard > "$out/logs/pip.log" 2>&1
 venv_rc=$?
 
+# The Gufo commits main and this commit sit on (where each leaves Gufo's main),
+# as "OLD NEW", when they differ: the night after a rebase.
+gufo_bases() {
+  git -C "$src" fetch --quiet --no-tags https://github.com/gufo-org/gufo.git \
+    '+refs/heads/main:refs/remotes/upstream/main' || return 1
+  git -C "$src" cat-file -e "$base_revision^{commit}" 2>/dev/null ||
+    git -C "$src" fetch --quiet origin "$base_revision" || return 1
+  local old new
+  old=$(git -C "$src" merge-base "$base_revision" upstream/main) || return 1
+  new=$(git -C "$src" merge-base HEAD upstream/main) || return 1
+  [ "$old" != "$new" ] && git -C "$src" merge-base --is-ancestor "$old" "$new" || return 1
+  echo "$old $new"
+}
+
 # 1. GPU tests: every test in the tree except the model families Strycast does
 # not run nightly (MiniMax H3 and DeepSeek V4 need weights that are not here),
 # qwen_mtp_reference_test, whose fixtures come from a checkpoint other than the
@@ -160,20 +174,26 @@ gpu_tests() {
   done
   # Kernel scratch, checked on the CI binaries rather than the test tree. Gufo's
   # allowance file predates some kernels' clang 24 scratch, so a kernel over it
-  # passes when it is no worse than on main.
+  # passes when it is no worse than on main. After a rebase, kernels that Gufo
+  # itself changed between main's base and staging's may grow too; those pass
+  # when no file Strycast changes names them (kernel_scratch.py).
   local check=("$venv/bin/python" "$src/tools/ci/check-kernel-resources.py"
                --bundler "$TOOLCHAIN/clang-offload-bundler")
-  local elf=bin/libexec/gufo summary
+  local elf=bin/libexec/gufo summary bases
   if "${check[@]}" --baseline "$src/tools/ci/kernel-resources.json" "$head_bundle/$elf" \
        > "$out/logs/kernel-resources.log" 2>&1; then
     extra+=("| kernel scratch against the allowance file | passed |")
   else
     summary=$(tail -1 "$out/logs/kernel-resources.log")
-    if "${check[@]}" "$head_bundle/$elf" --compare "$base_bundle/$elf" \
-         > "$out/logs/kernel-resources-main.log" 2>&1; then
-      extra+=("| kernel scratch | passed: no kernel worse than main ($summary against the allowance file, as on main) |")
+    local upstream=()
+    if bases=$(gufo_bases); then
+      read -ra upstream <<< "--upstream $bases"
+    fi
+    if "$venv/bin/python" "$src/tools/nightly/kernel_scratch.py" --bundler "$TOOLCHAIN/clang-offload-bundler" \
+         "${upstream[@]}" "$head_bundle/$elf" "$base_bundle/$elf" > "$out/logs/kernel-resources-main.log" 2>&1; then
+      extra+=("| kernel scratch | passed: $(tail -1 "$out/logs/kernel-resources-main.log") ($summary against the allowance file) |")
     else
-      extra+=("| kernel scratch | failed: $(tail -1 "$out/logs/kernel-resources-main.log") against main |")
+      extra+=("| kernel scratch | failed: $(tail -1 "$out/logs/kernel-resources-main.log") |")
       rc=1
     fi
   fi

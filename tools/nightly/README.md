@@ -13,7 +13,9 @@ promotion to `main` is ready to merge in the morning. The host's launcher
    each 35B quantization. Tests whose model or reference files are not
    configured exit with 77 and are listed as skipped. Kernel scratch is checked
    on the CI binary: against Gufo's allowance file, or, for kernels already
-   over it, against `main`.
+   over it, against `main`. The night after a rebase, a kernel whose scratch
+   grew passes when Gufo changed it between `main`'s base and the new one and
+   no file Strycast changes names it ([`kernel_scratch.py`](kernel_scratch.py)).
 2. **Gufo's functional suite.** The full tier on Gufo's own models
    (Flash-Next, 27B, Embedding Gemma 2, Qwen3 ASR and the three TTS
    variants), using the `staging` bundle, with server phases timed against
