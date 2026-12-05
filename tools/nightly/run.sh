@@ -64,7 +64,8 @@ late() {
   echo "## Nightly Strix Halo run"
   echo
   echo "Commit \`$sha\` on $(hostname), $(date -u '+%Y-%m-%d %H:%M UTC')."
-  echo "Binary: the CI bundle for this commit ($("$head_gufo" --version 2>&1 | tail -1))."
+  # The first line names the version; the extension listing follows it.
+  echo "Binary: the CI bundle for this commit ($("$head_gufo" --version 2>&1 | grep -m1 '^gufo version'))."
   echo
 } > "$report"
 
