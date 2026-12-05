@@ -53,9 +53,20 @@ log() { echo "== $(date +%H:%M:%S) $*"; }
 fail() { failures+=("$1"); }
 progress() { if command -v llq >/dev/null; then llq progress "$@" >/dev/null 2>&1; fi; }
 # Phases still pending at the deadline are skipped so production is back in time.
+# The deadline is a local time, taken as today's unless that passed more than
+# 12 hours before the start, then as tomorrow's: a run started at 23:00 with
+# --deadline 00:45 stops at 00:45 the next day, while one started at 09:00
+# with --deadline 08:00 skips every phase.
+deadline_at=
+if [ -n "$deadline" ]; then
+  deadline_at=$(date -d "$deadline" +%s) || { echo "bad --deadline: $deadline" >&2; exit 2; }
+  if [ "$deadline_at" -le "$(date +%s)" ] && [ $(( $(date +%s) - deadline_at )) -gt $((12 * 3600)) ]; then
+    deadline_at=$(date -d "tomorrow $deadline" +%s)
+  fi
+fi
 late() {
-  [ -n "$deadline" ] || return 1
-  [ "$(date +%H:%M)" \> "$deadline" ] || return 1
+  [ -n "$deadline_at" ] || return 1
+  [ "$(date +%s)" -gt "$deadline_at" ] || return 1
   skipped+=("$1 (deadline $deadline)")
   log "skipping $1: past $deadline"
 }
