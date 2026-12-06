@@ -18,11 +18,14 @@ name: Actions caches
 # run may have resolved it and still be downloading it.
 #
 # tools/ci/prune_caches.py holds the logic, its rate-limit retries and the
-# per-run delete cap. Under pull_request_target the job checks out the base
-# branch, so it runs nothing from the PR.
+# per-run delete cap. A closed pull request runs this under pull_request, since
+# GitHub blocks pull_request_target on public repositories by default. The job
+# still checks out the base branch's prune script, so it runs nothing from the
+# PR. A fork's pull request gets a read-only token, so it is skipped and the
+# nightly sweep removes its entries.
 
 on:
-  pull_request_target:
+  pull_request:
     types: [ closed ]
   schedule:
     - cron: '23 3 * * *'
@@ -42,6 +45,9 @@ permissions: {}
 jobs:
   prune:
     name: Prune caches
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -52,7 +58,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       MODE: ${{ inputs.mode || github.event_name }}
-      CLOSED_PR: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.number || '' }}
+      CLOSED_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.number || '' }}
       CALLER_REF: ${{ github.ref }}
       PROTECTED_REF: refs/heads/main
       # Below the 10 GB limit, leaving room for the saves of runs in flight.
@@ -64,11 +70,13 @@ jobs:
       MAX_DELETES: '100'
       RETRY_SECONDS: '240'
     steps:
-      # Only the prune script: under pull_request_target this is the base
-      # branch's copy, never the pull request's.
+      # Only the prune script, and for a closed pull request the base
+      # branch's copy, never the pull request's. A calling workflow sees its
+      # own event, so an open pull request still tests its own copy.
       - name: Check out the prune script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event.action == 'closed' && github.event.pull_request.base.sha || '' }}
           persist-credentials: false
           sparse-checkout: tools/ci/prune_caches.py
           sparse-checkout-cone-mode: false

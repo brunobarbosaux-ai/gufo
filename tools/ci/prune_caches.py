@@ -252,7 +252,7 @@ def main(env: dict[str, str] = os.environ, api: Api | None = None,
     )
     mode = env["MODE"]
     try:
-        if mode == "pull_request_target":
+        if mode == "pull_request":
             pruner.closed(env["CLOSED_PR"])
         elif mode in ("schedule", "workflow_dispatch"):
             pruner.sweep()

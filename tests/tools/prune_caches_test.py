@@ -167,7 +167,7 @@ class SelectionTest(unittest.TestCase):
         entries = [entry(i, "refs/pull/9/merge", f"k{i}", 1) for i in range(1, 30)]
         stub = StubGh(entries)
         a, _ = api(stub)
-        code, out = run_main(a, MODE="pull_request_target", CLOSED_PR="9", MAX_DELETES="10")
+        code, out = run_main(a, MODE="pull_request", CLOSED_PR="9", MAX_DELETES="10")
         self.assertEqual((code, len(stub.deleted)), (0, 10))
         self.assertIn("stopped after 10 deletes", out)
 
