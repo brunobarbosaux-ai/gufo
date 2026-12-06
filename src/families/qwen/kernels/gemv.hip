@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <cstdlib>
 
+#if defined(GUFO_QWEN_HAVE_QFN_MMQ)
 #include "qfn_mmq.h"
+#endif
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include <gufo/ext/experimental/dispatch_telemetry.hpp>
 #include "src/families/qwen/hip_common/gemm_route.hpp"
@@ -132,11 +134,22 @@ void ExecuteMmvqGemv(const void* A, core::GgmlType a_type, const float* x,
   detail::EmitGemvDispatch(M, K, false,
                            models::qwen::QwenGemmRouteName(
                                models::qwen::QwenGemmRoute::kHipQuantMmvq));
+#if defined(GUFO_QWEN_HAVE_QFN_MMQ)
   if (qfn_mmq_moe_vec(static_cast<int>(a_type), A, x, kExpertIds, y,
                       static_cast<int>(M), static_cast<int>(K),
                       static_cast<int>(rows), 1, 1, stream) != 0) {
     std::abort();
   }
+#else
+  // Built without the qwen38_flash_next extension: only Ornith resolves to
+  // this route, and the extension that runs Ornith is not in this build.
+  (void)A;
+  (void)a_type;
+  (void)x;
+  (void)y;
+  (void)stream;
+  std::abort();
+#endif
 }
 
 }  // namespace

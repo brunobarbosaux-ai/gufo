@@ -60,8 +60,18 @@ target_link_libraries(gufo_qwen_kernels PUBLIC
   gufo_logging
   gufo_qwen_hip_common)
 # The MMVQ decode route of LaunchGEMVRows (Ornith, Strycast) runs the vendored
-# llama.cpp vector kernel built with Flash-Next's MMQ library.
-target_link_libraries(gufo_qwen_kernels PUBLIC gufo_qwen38_flash_next_mmq)
+# llama.cpp vector kernel built with Flash-Next's MMQ library. That library
+# belongs to the qwen38_flash_next extension, so a build that selects
+# extensions without it (GUFO_EXTENSIONS=qwen4_35b_a3b, say) compiles these
+# kernels without the route. Only Ornith takes it, and the qwen extension that
+# runs Ornith depends on qwen38_flash_next.
+# Extension discovery has run by now, so the selection is known here.
+get_property(_qfn_metadata_only GLOBAL PROPERTY
+  GUFO_EXT_qwen38_flash_next_METADATA_ONLY)
+if (NOT _qfn_metadata_only)
+  target_link_libraries(gufo_qwen_kernels PUBLIC gufo_qwen38_flash_next_mmq)
+  target_compile_definitions(gufo_qwen_kernels PRIVATE GUFO_QWEN_HAVE_QFN_MMQ=1)
+endif()
 
 # HIP helpers must share the kernel's wave size, so compile this unit
 # separately while the other Qwen kernels retain wave32.
