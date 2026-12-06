@@ -144,7 +144,6 @@ gufo_extension_target(
     q35/model/modules/quant_gemm.cpp
     q35/model/modules/residual.cpp
     q35/model/modules/rope.cpp
-    q35/model/modules/sample.cpp
     q35/model/modules/ssm.cpp
     q35/model/modules/unembed.cpp
     q35/model/generator.cpp

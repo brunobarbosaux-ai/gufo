@@ -19,6 +19,8 @@ dirs = {
     "src/models/qwen38_flash_next/": "q35/fnext/",
     # Strycast's gfx1150 occupancy macro, not in Gufo's public headers.
     "src/runtime/hip/occupancy.hpp": "q35/core/hip/occupancy.hpp",
+    # The vision prompt throws Gufo's PromptTooLong; the header is private.
+    "src/runtime/model/prompt_too_long.hpp": "q35/core/model/prompt_too_long.hpp",
 }
 if out.exists():
     shutil.rmtree(out)

@@ -11,8 +11,8 @@ each Strycast release and tagged with the release's tag.
 (gufo-org/gufo-extension), which requires a new `MAJOR.MINOR.PATCH` for every
 registered release. Bump `version` in a Strycast release that changes the
 extension, and set `api_version` to the extension API revision of the Gufo tag
-Strycast is based on (0.2.21 for v0.33.0: the number of records under
-`include/gufo/ext/changes/0.2/`, baseline excluded).
+Strycast is based on (0.3.67 for v0.40.0: the number of records under
+`include/gufo/ext/changes/0.3/`, baseline excluded).
 
 ```sh
 tools/extension/qwen35moe/generate.sh /tmp/qwen35moe-extension [ref]
@@ -20,7 +20,8 @@ tools/extension/qwen35moe/generate.sh /tmp/qwen35moe-extension [ref]
 
 1. `make_spike.py` copies `src/families/qwen` (`q35/family`), `src/models/qwen`
    (`q35/model`), the Flash-Next kernels the 35B uses (`q35/fnext`) and
-   Strycast's gfx1150 occupancy macro (`q35/core/hip/occupancy.hpp`), and
+   Strycast's gfx1150 occupancy macro (`q35/core/hip/occupancy.hpp`) and
+   Gufo's private `PromptTooLong` header (`q35/core/model/prompt_too_long.hpp`), and
    rewrites private includes to Gufo's public `<gufo/ext/...>` headers with
    `ext-public-map.txt`. `extension.json` and `extension.cmake` are copied as
    they are.
