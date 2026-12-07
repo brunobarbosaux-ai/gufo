@@ -1,8 +1,8 @@
 # Models
 
 These are the official models: the ones Gufo releases build in and the
-maintainers test on AMD Strix Halo. Each page lists the files to download, how
-to run the model and what speed to expect.
+maintainers test on AMD Strix Halo (and, for Qwen4 35B-A3B, Strix Point). Each
+page lists the files to download, how to run the model and what speed to expect.
 
 <!-- BEGIN GENERATED MODEL TABLE -->
 | Model | Weights / supported inputs | Guide |
@@ -23,8 +23,9 @@ to run the model and what speed to expect.
 
 Install a model's weights with `gufo model install <id>`, as each page shows;
 see [model files](../install.md#model-files).
-Every speed on these pages was measured on Strix Halo with 128 GB of memory,
-on the date given next to it.
+Every speed on these pages was measured on Strix Halo (`gfx1151`, 128 GB of
+memory), on the date given next to it — unless a section is explicitly labeled
+for different hardware (e.g. Strix Point, `gfx1150`).
 
 Community extensions add other models and variants; see
 [extensions](../extensions.md).
