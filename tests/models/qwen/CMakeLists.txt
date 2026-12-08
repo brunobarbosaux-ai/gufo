@@ -167,7 +167,7 @@ if (ENGINE_ENABLE_HIP)
     tests/models/qwen/hip/quant/mmvq_gemv_rows_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;quant;gemv;k-quant;mmvq")
   target_link_libraries(qwen_mmvq_gemv_rows_test PRIVATE
-    gufo_qwen38_flash_next_mmq)
+    gufo_qwen_qwen4exp_mmq)
   add_qwen_hip_test(qwen_dequant_ops_test
     tests/models/qwen/hip/dequant_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;quant;dequant;opt-c162-q8k-model")

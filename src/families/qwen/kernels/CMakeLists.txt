@@ -69,7 +69,7 @@ target_link_libraries(gufo_qwen_kernels PUBLIC
 get_property(_qfn_metadata_only GLOBAL PROPERTY
   GUFO_EXT_qwen38_flash_next_METADATA_ONLY)
 if (NOT _qfn_metadata_only)
-  target_link_libraries(gufo_qwen_kernels PUBLIC gufo_qwen38_flash_next_mmq)
+  target_link_libraries(gufo_qwen_kernels PUBLIC gufo_qwen_qwen4exp_mmq)
   target_compile_definitions(gufo_qwen_kernels PRIVATE GUFO_QWEN_HAVE_QFN_MMQ=1)
 endif()
 

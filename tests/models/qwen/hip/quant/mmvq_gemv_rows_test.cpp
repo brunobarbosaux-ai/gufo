@@ -11,9 +11,9 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "qfn_mmq.h"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
 
@@ -151,7 +151,7 @@ int main() {
   if (device_status != gufo::test::kHipTestSuccess) {
     return device_status;
   }
-  Check(qfn_mmq_init(0) == 0, "qfn_mmq_init");
+  Check(qwen4exp_mmq_init(0) == 0, "qwen4exp_mmq_init");
   TestRoute();
 
   std::mt19937 rng(829);

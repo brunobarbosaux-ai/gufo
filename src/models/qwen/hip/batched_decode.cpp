@@ -8,11 +8,11 @@
 #include <string_view>
 #include <vector>
 
-#include "qfn_mmq.h"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/verify_gemm_27b.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/models/qwen/hip/detail/decode_step.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/modules/moe.hpp"
@@ -164,7 +164,7 @@ void LaunchMoeFfn(const models::QwenLayerWeights& layer,
     constexpr std::size_t kGatedVecMaxRows = 8;
     for (std::size_t row = 0; row < batch_size; row += kGatedVecMaxRows) {
       const std::size_t rows = std::min(kGatedVecMaxRows, batch_size - row);
-      if (qfn_mmq_moe_gated_vec(
+      if (qwen4exp_mmq_moe_gated_vec(
               static_cast<int>(view.gate_exps.type), view.gate_exps.data,
               view.up_exps.data, scratch.decode.normed.data() + row * hidden,
               moe.ids.data() + row * n_used,
@@ -182,12 +182,12 @@ void LaunchMoeFfn(const models::QwenLayerWeights& layer,
         moe.gate_e.data(), expert_ff, hidden, slots, n_used, stream);
   }
   if (IsMoeMmqVecType(view.down_exps.type)) {
-    if (qfn_mmq_moe_vec(static_cast<int>(view.down_exps.type),
-                        view.down_exps.data, moe.gate_e.data(), moe.ids.data(),
-                        moe.down_e.data(), static_cast<int>(hidden),
-                        static_cast<int>(expert_ff), static_cast<int>(slots),
-                        static_cast<int>(n_experts), 1, stream, nullptr,
-                        nullptr) != 0) {
+    if (qwen4exp_mmq_moe_vec(
+            static_cast<int>(view.down_exps.type), view.down_exps.data,
+            moe.gate_e.data(), moe.ids.data(), moe.down_e.data(),
+            static_cast<int>(hidden), static_cast<int>(expert_ff),
+            static_cast<int>(slots), static_cast<int>(n_experts), 1, stream,
+            nullptr, nullptr) != 0) {
       throw std::runtime_error("MoE down expert projection failed");
     }
   } else {

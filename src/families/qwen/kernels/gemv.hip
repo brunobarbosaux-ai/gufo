@@ -10,7 +10,7 @@
 #include <cstdlib>
 
 #if defined(GUFO_QWEN_HAVE_QFN_MMQ)
-#include "qfn_mmq.h"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #endif
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include <gufo/ext/experimental/dispatch_telemetry.hpp>
@@ -135,7 +135,7 @@ void ExecuteMmvqGemv(const void* A, core::GgmlType a_type, const float* x,
                            models::qwen::QwenGemmRouteName(
                                models::qwen::QwenGemmRoute::kHipQuantMmvq));
 #if defined(GUFO_QWEN_HAVE_QFN_MMQ)
-  if (qfn_mmq_moe_vec(static_cast<int>(a_type), A, x, kExpertIds, y,
+  if (qwen4exp_mmq_moe_vec(static_cast<int>(a_type), A, x, kExpertIds, y,
                       static_cast<int>(M), static_cast<int>(K),
                       static_cast<int>(rows), 1, 1, stream) != 0) {
     std::abort();

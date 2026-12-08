@@ -16,10 +16,10 @@
 #include <string>
 #include <vector>
 
-#include "src/formats/gguf/cpp/gguf_reader.hpp"
-#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 using gufo::core::GgmlType;
@@ -185,13 +185,13 @@ void CheckRouted(const Format& f, int rows, int cols, int tokens, int used) {
   // Decode: one row per launch.
   for (int t = 0; t < tokens; ++t) {
     const std::size_t o = static_cast<std::size_t>(t) * used * rows;
-    Expect(
-        !qwen4exp_mmq_moe_vec(type, wa, dx + t * cols, di + t * used, single_a + o,
-                         rows, cols, 1, experts, used, nullptr) &&
-            !qwen4exp_mmq_moe_vec(type, wb, dx + t * cols, di + t * used,
-                             single_b + o, rows, cols, 1, experts, used,
-                             nullptr),
-        tag + ": single-row vector launch failed");
+    Expect(!qwen4exp_mmq_moe_vec(type, wa, dx + t * cols, di + t * used,
+                                 single_a + o, rows, cols, 1, experts, used,
+                                 nullptr) &&
+               !qwen4exp_mmq_moe_vec(type, wb, dx + t * cols, di + t * used,
+                                     single_b + o, rows, cols, 1, experts, used,
+                                     nullptr),
+           tag + ": single-row vector launch failed");
   }
   const auto decode_a = Download(single_a, count);
   const auto decode_b = Download(single_b, count);
@@ -206,8 +206,8 @@ void CheckRouted(const Format& f, int rows, int cols, int tokens, int used) {
     if (n > tokens)
       break;
     const std::size_t bytes = static_cast<std::size_t>(n) * used * rows * 4;
-    Expect(!qwen4exp_mmq_moe_vec(type, wa, dx, di, out, rows, cols, n, experts, used,
-                            nullptr, wb, out_b),
+    Expect(!qwen4exp_mmq_moe_vec(type, wa, dx, di, out, rows, cols, n, experts,
+                                 used, nullptr, wb, out_b),
            tag + ": batched vector launch failed");
     Expect(
         !std::memcmp(Download(out, count).data(), decode_a.data(), bytes) &&
@@ -229,7 +229,7 @@ void CheckRouted(const Format& f, int rows, int cols, int tokens, int used) {
     if (n > tokens)
       break;
     Expect(!qwen4exp_mmq_moe_gated_vec(type, wa, wb, dx, di, out, rows, cols, n,
-                                  experts, used, nullptr),
+                                       experts, used, nullptr),
            tag + ": gated vector launch failed");
     Expect(!std::memcmp(Download(out, count).data(), swiglu.data(),
                         static_cast<std::size_t>(n) * used * rows * 4),
@@ -309,8 +309,9 @@ void CheckQ6KHead(int rows, int cols) {
   const double error = RelativeError(decode, ref);
   Expect(error < 1e-2, tag + ": error " + std::to_string(error));
   for (int n = 2; n <= tokens; ++n) {
-    Expect(!qwen4exp_mmq_dense_vec_preq(type, dw, xq, out, rows, n, cols, nullptr),
-           tag + ": batched launch failed");
+    Expect(
+        !qwen4exp_mmq_dense_vec_preq(type, dw, xq, out, rows, n, cols, nullptr),
+        tag + ": batched launch failed");
     Expect(!std::memcmp(Download(out, zeros.size()).data(), decode.data(),
                         static_cast<std::size_t>(n) * rows * 4),
            tag + ": width " + std::to_string(n) + " changed decode bits");

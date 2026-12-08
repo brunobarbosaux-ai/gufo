@@ -76,8 +76,8 @@ gufo_extension_target(
     # Routed-expert MoE (qwen35moe) reuses the vendored llama.cpp-derived MMQ
     # quantized kernels and the routed F16 expert GEMMs built for the
     # Flash-Next runner.
-    gufo_qwen38_flash_next_mmq
-    gufo_qwen38_flash_next_kernels
+    gufo_qwen_qwen4exp_mmq
+    gufo_qwen_qwen4exp_engine
 )
 
 if(TARGET gufo_qwen_hip)

@@ -12,14 +12,14 @@
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
 #include "src/families/qwen/kernels/ops/routed_f16.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/modules/moe.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
 namespace gufo::hip {
 namespace {
 
-namespace routed = models::qwen38_flash_next::rocm;
+namespace routed = models::qwen4exp::rocm;
 
 /// Host side of the routed F16 expert path: the per-expert counts come back
 /// once per layer to size the (expert, token tile) map, as in the Flash-Next

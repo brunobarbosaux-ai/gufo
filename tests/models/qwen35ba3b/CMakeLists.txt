@@ -6,7 +6,7 @@ if (ENGINE_ENABLE_HIP)
     ${CMAKE_CURRENT_SOURCE_DIR}/moe_ops_test.cpp)
   target_link_libraries(qwen35ba3b_moe_ops_test
     PRIVATE gufo_core ${GUFO_QWEN_LIBRARIES} gufo_qwen_kernels
-    gufo_qwen38_flash_next_mmq)
+    gufo_qwen_qwen4exp_mmq)
   add_test(NAME qwen35ba3b_moe_ops_test COMMAND qwen35ba3b_moe_ops_test)
   set_tests_properties(qwen35ba3b_moe_ops_test PROPERTIES
     LABELS "qwen35ba3b;gpu;hip;moe;kernels;correctness")

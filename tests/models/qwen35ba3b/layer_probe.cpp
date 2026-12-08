@@ -15,10 +15,10 @@
 #include <string>
 #include <vector>
 
-#include "qfn_mmq.h"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
 #include "src/families/qwen/kernels/ops/swiglu.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/forward.hpp"
@@ -148,7 +148,7 @@ void CheckRealWeightsMoe(const gufo::models::QwenLayerWeights& layer,
                   view.up_exps.type == gufo::core::GgmlType::kQ8_0 &&
                   view.down_exps.type == gufo::core::GgmlType::kQ8_0;
   if (q8) {
-    Expect(qfn_mmq_moe_gated_vec(
+    Expect(qwen4exp_mmq_moe_gated_vec(
                static_cast<int>(gufo::core::GgmlType::kQ8_0), d_gate.data,
                d_up.data, static_cast<const float*>(d_x.data),
                static_cast<const std::int32_t*>(d_ids.data),
@@ -156,7 +156,7 @@ void CheckRealWeightsMoe(const gufo::models::QwenLayerWeights& layer,
                static_cast<int>(hidden), 1, static_cast<int>(n_experts),
                static_cast<int>(n_used), stream) == 0,
            "gated vec failed");
-    Expect(qfn_mmq_moe_vec(
+    Expect(qwen4exp_mmq_moe_vec(
                static_cast<int>(gufo::core::GgmlType::kQ8_0), d_down.data,
                static_cast<const float*>(d_gate_e.data),
                static_cast<const std::int32_t*>(d_ids.data),
@@ -316,7 +316,7 @@ int main() {
     // full-attention MoE layer (3).
     hipStream_t stream = nullptr;
     HIP_CHECK(hipStreamCreate(&stream));
-    Expect(qfn_mmq_init(0) == 0, "qfn_mmq_init failed");
+    Expect(qwen4exp_mmq_init(0) == 0, "qwen4exp_mmq_init failed");
     CheckRealWeightsMoe(cpu_weights->layers[0], config, layer0_normed, 0,
                         stream);
     gufo::models::ForwardRMSNorm(arena.hidden, cpu_weights->layers[1].attn_norm,

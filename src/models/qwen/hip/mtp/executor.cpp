@@ -13,13 +13,13 @@
 #include <utility>
 #include <vector>
 
-#include "qfn_mmq.h"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/families/qwen/kernels/ops/moe.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/models/qwen/hip/mtp.hpp"
 #include "src/models/qwen/hip/mtp/detail/allocation.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
 
 namespace gufo::hip {
 namespace {
@@ -312,8 +312,7 @@ void QwenMtpGpuExecutor::Allocate() {
   allocate_scratch(d_feedback_hidden_, hidden);
   allocate_scratch(d_logits_, config.vocab_size);
   const std::size_t candidate_workspace =
-      models::qwen38_flash_next::rocm::MtpCandidateWorkspaceSize(
-          config.vocab_size);
+      models::qwen4exp::rocm::MtpCandidateWorkspaceSize(config.vocab_size);
   allocate_scratch(d_candidates_, candidate_workspace);
   allocate_scratch(d_candidate_scratch_, candidate_workspace);
   // The attention cache is request state, not scratch.
@@ -414,10 +413,8 @@ QwenGpuMemoryUsage QwenMtpGpuExecutor::EstimateMemoryUsage(
   add(hidden, sizeof(float));
   add(hidden, sizeof(float));
   add(config.vocab_size, sizeof(float));
-  add(2 *
-          std::size_t{
-              models::qwen38_flash_next::rocm::MtpCandidateWorkspaceSize(
-                  config.vocab_size)},
+  add(2 * std::size_t{models::qwen4exp::rocm::MtpCandidateWorkspaceSize(
+              config.vocab_size)},
       sizeof(std::uint32_t));
   add(detail::DecodeAttentionScratchElements(config.num_attention_heads,
                                              config.head_dim),
@@ -479,7 +476,7 @@ void QwenMtpGpuExecutor::Free() noexcept {
   free_buffer(d_prime_k_);
   free_buffer(d_prime_v_);
   if (stream_ != nullptr) {
-    qfn_mmq_release_stream(stream_);
+    qwen4exp_mmq_release_stream(stream_);
     (void)hipStreamDestroy(stream_);
     stream_ = nullptr;
   }

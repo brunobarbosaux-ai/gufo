@@ -18,9 +18,9 @@
 #include <type_traits>
 #include <utility>
 
-#include "qfn_mmq.h"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 #include "src/models/qwen/hip/executor.hpp"
 
 namespace gufo::hip {
@@ -1578,7 +1578,7 @@ void QwenGpuArena::FreeAll() noexcept {
     LogCleanupError(hipblasDestroy(hipblas_handle));
   hipblaslt_gemm.reset();
   if (stream != nullptr) {
-    qfn_mmq_release_stream(stream);
+    qwen4exp_mmq_release_stream(stream);
     LogCleanupError(hipStreamDestroy(stream));
   }
 

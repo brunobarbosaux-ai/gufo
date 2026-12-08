@@ -13,8 +13,8 @@
 #include <string>
 #include <vector>
 
-#include "src/runtime/quant/ggml_dequant.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace q = gufo::models::qwen4exp::rocm;
 namespace {
@@ -532,11 +532,11 @@ Result Run(q::WeightType type, std::size_t n_tokens, std::size_t used,
     auto up = w.packed;
     // Q4_K and Q5_K carry a scale and a minimum per superblock; Q8_0 one
     // FP16 scale per 32-element block, IQ3_S and IQ4_XS one per superblock.
-    const std::size_t block_bytes = type == q::WeightType::kQ4_K    ? 144
-                                    : type == q::WeightType::kQ5_K  ? 176
-                                    : type == q::WeightType::kIQ3_S ? 110
+    const std::size_t block_bytes = type == q::WeightType::kQ4_K     ? 144
+                                    : type == q::WeightType::kQ5_K   ? 176
+                                    : type == q::WeightType::kIQ3_S  ? 110
                                     : type == q::WeightType::kIQ4_XS ? 136
-                                                                    : 34;
+                                                                     : 34;
     const std::vector<std::uint32_t> scale_offsets =
         type == q::WeightType::kQ8_0 || IsIq(type)
             ? std::vector<std::uint32_t>{0U}
