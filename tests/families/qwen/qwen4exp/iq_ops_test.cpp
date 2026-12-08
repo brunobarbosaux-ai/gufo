@@ -298,10 +298,9 @@ void CheckQ6KHead(int rows, int cols) {
   const std::vector<float> zeros(static_cast<std::size_t>(tokens) * rows);
   auto* single = Upload(zeros);
   auto* out = Upload(zeros);
-  const int type = static_cast<int>(kQ6_K.type);
   for (int t = 0; t < tokens; ++t)
-    Expect(!qwen4exp_mmq_dense_vec_preq(
-               type, dw, static_cast<const std::uint8_t*>(xq) + t * row_q8,
+    Expect(!qwen4exp_mmq_q6_K_dense_vec_preq(
+               dw, static_cast<const std::uint8_t*>(xq) + t * row_q8,
                single + static_cast<std::size_t>(t) * rows, rows, 1, cols,
                nullptr),
            tag + ": one-row launch failed");
@@ -310,7 +309,7 @@ void CheckQ6KHead(int rows, int cols) {
   Expect(error < 1e-2, tag + ": error " + std::to_string(error));
   for (int n = 2; n <= tokens; ++n) {
     Expect(
-        !qwen4exp_mmq_dense_vec_preq(type, dw, xq, out, rows, n, cols, nullptr),
+        !qwen4exp_mmq_q6_K_dense_vec_preq(dw, xq, out, rows, n, cols, nullptr),
         tag + ": batched launch failed");
     Expect(!std::memcmp(Download(out, zeros.size()).data(), decode.data(),
                         static_cast<std::size_t>(n) * rows * 4),

@@ -931,9 +931,8 @@ std::span<const float> QwenMtpGpuExecutor::CopyLastLogits() {
   return h_logits_;
 }
 
-models::qwen38_flash_next::MtpCandidateLogits
-QwenMtpGpuExecutor::TopCandidates() {
-  namespace qfn = models::qwen38_flash_next;
+models::qwen4exp::MtpCandidateLogits QwenMtpGpuExecutor::TopCandidates() {
+  namespace qfn = models::qwen4exp;
   const std::uint32_t vocab = model_->GetConfig().vocab_size;
   auto* scores = reinterpret_cast<float*>(d_candidates_ + qfn::kMtpCandidates);
   qfn::rocm::MtpTopCandidates(d_logits_, d_candidates_, d_candidate_scratch_,

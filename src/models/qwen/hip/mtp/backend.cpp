@@ -392,7 +392,7 @@ speculative::DraftProposal QwenMtpGpuDraftBackend::ProposeSampled(
     std::span<const tokenization::TokenId> prompt_tokens,
     std::uint32_t current_pos, std::uint32_t max_tokens, float temperature,
     std::uint64_t* rng_state) {
-  namespace qfn = models::qwen38_flash_next;
+  namespace qfn = models::qwen4exp;
   if (!std::isfinite(temperature) || temperature <= 0.0F) {
     throw std::invalid_argument(
         "MTP sampled proposal temperature must be finite and positive");

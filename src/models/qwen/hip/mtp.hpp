@@ -12,10 +12,10 @@
 #include <string>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/mtp_draft_vocab.hpp"
 #include "src/models/qwen/mtp_reference.hpp"
-#include "src/models/qwen38_flash_next/mtp_sampling.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
@@ -231,7 +231,7 @@ public:
   [[nodiscard]] std::span<const float> CopyLastLogits();
   /// The exact top candidates of the full head's last logits, in descending
   /// order with lowest-ID ties. Requires a full-head forward.
-  [[nodiscard]] models::qwen38_flash_next::MtpCandidateLogits TopCandidates();
+  [[nodiscard]] models::qwen4exp::MtpCandidateLogits TopCandidates();
 
   /// Captures the committed cache prefix. Requires a committed proposal
   /// boundary; the cursor is the draft's own next position.

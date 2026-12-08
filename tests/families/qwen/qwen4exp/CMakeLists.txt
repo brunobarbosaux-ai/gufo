@@ -133,7 +133,9 @@ target_link_libraries(qwen4exp_test_ops PUBLIC
 
 add_library(qwen4exp_test_hip INTERFACE)
 target_link_libraries(qwen4exp_test_hip INTERFACE
-  gufo_qwen_qwen4exp_engine qwen4exp_test_ops gufo_logging hip::host)
+  gufo_qwen_qwen4exp_engine qwen4exp_test_ops gufo_logging hip::host
+  # The engine's runner implements the extension text API (src/ext/text.cpp).
+  gufo_ext_runtime)
 
 add_executable(qwen4exp_mtp_ops_test mtp_ops_test.cpp)
 target_include_directories(qwen4exp_mtp_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
