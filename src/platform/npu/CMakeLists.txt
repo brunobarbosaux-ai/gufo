@@ -21,18 +21,20 @@ else()
   # to start nor searches XRT's library directory for its other libraries.
   # It exports only its C entry point: Gufo exports its own C++ symbols to
   # extension modules, and none of this module's code may bind to them.
-  add_library(gufo_npu_xrt MODULE xrt_backend.cpp)
-  target_include_directories(gufo_npu_xrt PRIVATE ${PROJECT_SOURCE_DIR})
-  target_compile_features(gufo_npu_xrt PRIVATE cxx_std_20)
-  target_link_libraries(gufo_npu_xrt PRIVATE XRT::xrt_coreutil)
-  target_link_options(gufo_npu_xrt PRIVATE "LINKER:--no-undefined")
-  set_target_properties(gufo_npu_xrt PROPERTIES
-    CXX_VISIBILITY_PRESET hidden
-    VISIBILITY_INLINES_HIDDEN ON)
-  install(TARGETS gufo_npu_xrt LIBRARY DESTINATION lib/gufo)
-  add_dependencies(gufo_npu gufo_npu_xrt)
-  target_compile_definitions(gufo_npu PRIVATE
-    "GUFO_NPU_XRT_BUILD_MODULE=\"$<TARGET_FILE:gufo_npu_xrt>\"")
+  if(GUFO_XRT_INCLUDE_DIR AND GUFO_XRT_COREUTIL_LIBRARY)
+    add_library(gufo_npu_xrt MODULE xrt_backend.cpp)
+    target_include_directories(gufo_npu_xrt PRIVATE ${PROJECT_SOURCE_DIR})
+    target_compile_features(gufo_npu_xrt PRIVATE cxx_std_20)
+    target_link_libraries(gufo_npu_xrt PRIVATE XRT::xrt_coreutil)
+    target_link_options(gufo_npu_xrt PRIVATE "LINKER:--no-undefined")
+    set_target_properties(gufo_npu_xrt PROPERTIES
+      CXX_VISIBILITY_PRESET hidden
+      VISIBILITY_INLINES_HIDDEN ON)
+    install(TARGETS gufo_npu_xrt LIBRARY DESTINATION lib/gufo)
+    add_dependencies(gufo_npu gufo_npu_xrt)
+    target_compile_definitions(gufo_npu PRIVATE
+      "GUFO_NPU_XRT_BUILD_MODULE=\"$<TARGET_FILE:gufo_npu_xrt>\"")
+  endif()
 endif()
 # Host operators: AVX2 + FMA (every Strix Halo and development x86 CPU).
 if(MSVC)

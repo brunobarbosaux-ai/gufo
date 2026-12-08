@@ -89,8 +89,17 @@ endif()
 if(DEFINED ENV{XILINX_XRT} AND NOT "$ENV{XILINX_XRT}" STREQUAL "")
   list(PREPEND _GUFO_XRT_PREFIXES "$ENV{XILINX_XRT}")
 endif()
+# XRT is only used by the NPU runtime module on Linux, so a GPU-only build can
+# skip it with -DGUFO_REQUIRE_XRT=OFF. Windows always needs XRT: the NPU
+# backend is built into gufo_npu and links the driver's xrt_coreutil.
+option(GUFO_REQUIRE_XRT "Require XRT for the NPU runtime module" ON)
+if(WIN32 OR GUFO_REQUIRE_XRT)
+  set(_GUFO_XRT_REQUIRED REQUIRED)
+else()
+  set(_GUFO_XRT_REQUIRED "")
+endif()
 find_path(GUFO_XRT_INCLUDE_DIR NAMES xrt/xrt_bo.h
-  HINTS ${_GUFO_XRT_PREFIXES} PATH_SUFFIXES include REQUIRED)
+  HINTS ${_GUFO_XRT_PREFIXES} PATH_SUFFIXES include ${_GUFO_XRT_REQUIRED})
 if(WIN32)
   find_library(GUFO_XRT_COREUTIL_LIBRARY NAMES xrt_coreutil
     HINTS ${_GUFO_XRT_PREFIXES} PATH_SUFFIXES lib lib64 REQUIRED)
@@ -100,31 +109,40 @@ else()
   set(_GUFO_SAVED_FIND_LIBRARY_SUFFIXES "${CMAKE_FIND_LIBRARY_SUFFIXES}")
   set(CMAKE_FIND_LIBRARY_SUFFIXES .so)
   find_library(GUFO_XRT_COREUTIL_LIBRARY NAMES xrt_coreutil
-    HINTS ${_GUFO_XRT_PREFIXES} PATH_SUFFIXES lib lib64 REQUIRED)
+    HINTS ${_GUFO_XRT_PREFIXES} PATH_SUFFIXES lib lib64 ${_GUFO_XRT_REQUIRED})
   set(CMAKE_FIND_LIBRARY_SUFFIXES "${_GUFO_SAVED_FIND_LIBRARY_SUFFIXES}")
   unset(_GUFO_SAVED_FIND_LIBRARY_SUFFIXES)
-  add_library(XRT::xrt_coreutil SHARED IMPORTED)
 endif()
-set_target_properties(XRT::xrt_coreutil PROPERTIES
-  IMPORTED_LOCATION "${GUFO_XRT_COREUTIL_LIBRARY}"
-  INTERFACE_INCLUDE_DIRECTORIES "${GUFO_XRT_INCLUDE_DIR}")
-if(NOT WIN32)
-  # XRT's public headers include <uuid/uuid.h>. Publish libuuid's header and
-  # library directories with the target so compilers that do not inherit the
-  # Nix wrapper's include and library flags (hipcc as CMAKE_CXX_COMPILER) find
-  # them too. CMake drops either directory where the compiler already
-  # searches it implicitly.
-  find_path(GUFO_UUID_INCLUDE_DIR NAMES uuid/uuid.h REQUIRED)
-  find_library(GUFO_UUID_LIBRARY NAMES uuid REQUIRED)
-  get_filename_component(_GUFO_UUID_LIBRARY_DIR "${GUFO_UUID_LIBRARY}"
-    DIRECTORY)
-  set_property(TARGET XRT::xrt_coreutil APPEND PROPERTY
-    INTERFACE_INCLUDE_DIRECTORIES "${GUFO_UUID_INCLUDE_DIR}")
-  set_property(TARGET XRT::xrt_coreutil PROPERTY
-    INTERFACE_LINK_DIRECTORIES "${_GUFO_UUID_LIBRARY_DIR}")
-  set_property(TARGET XRT::xrt_coreutil PROPERTY INTERFACE_LINK_LIBRARIES uuid)
-  unset(_GUFO_UUID_LIBRARY_DIR)
+# The imported target exists only when XRT was found: an IMPORTED_LOCATION of
+# NOTFOUND would only fail later, and confusingly, for anything that links it.
+if(WIN32 OR (GUFO_XRT_INCLUDE_DIR AND GUFO_XRT_COREUTIL_LIBRARY))
+  if(NOT WIN32)
+    add_library(XRT::xrt_coreutil SHARED IMPORTED)
+  endif()
+  set_target_properties(XRT::xrt_coreutil PROPERTIES
+    IMPORTED_LOCATION "${GUFO_XRT_COREUTIL_LIBRARY}"
+    INTERFACE_INCLUDE_DIRECTORIES "${GUFO_XRT_INCLUDE_DIR}")
+  if(NOT WIN32)
+    # XRT's public headers include <uuid/uuid.h>. Publish libuuid's header and
+    # library directories with the target so compilers that do not inherit the
+    # Nix wrapper's include and library flags (hipcc as CMAKE_CXX_COMPILER) find
+    # them too. CMake drops either directory where the compiler already
+    # searches it implicitly.
+    find_path(GUFO_UUID_INCLUDE_DIR NAMES uuid/uuid.h REQUIRED)
+    find_library(GUFO_UUID_LIBRARY NAMES uuid REQUIRED)
+    get_filename_component(_GUFO_UUID_LIBRARY_DIR "${GUFO_UUID_LIBRARY}"
+      DIRECTORY)
+    set_property(TARGET XRT::xrt_coreutil APPEND PROPERTY
+      INTERFACE_INCLUDE_DIRECTORIES "${GUFO_UUID_INCLUDE_DIR}")
+    set_property(TARGET XRT::xrt_coreutil PROPERTY
+      INTERFACE_LINK_DIRECTORIES "${_GUFO_UUID_LIBRARY_DIR}")
+    set_property(TARGET XRT::xrt_coreutil PROPERTY INTERFACE_LINK_LIBRARIES uuid)
+    unset(_GUFO_UUID_LIBRARY_DIR)
+  endif()
+elseif(NOT WIN32)
+  message(STATUS "XRT not found: building without the NPU runtime module (GPU only)")
 endif()
+unset(_GUFO_XRT_REQUIRED)
 unset(_GUFO_XRT_PREFIXES)
 unset(_GUFO_XRT_CONFIG_PREFIX)
 set(GUFO_FFMPEG_EXECUTABLE "ffmpeg" CACHE STRING

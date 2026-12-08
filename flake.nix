@@ -818,6 +818,10 @@
         in
         {
           default = base;
+          # GPU-only build: no XRT and no NPU designs. The AIE designs (iron/
+          # aiecc) need XRT's xclbinutil, so dropping XRT also drops them; this
+          # builds neither gufo_npu_xrt nor the AIE kernels.
+          no-xrt = base.override { xrt = null; iron = null; };
           # Explicit qualification suites stay out of `nix flake check`.
           inherit (allChecks.${system}) h3-manifest h3-quality h3-ml-quality static-analysis;
           # check-rust and check-tests compiled without running anything, to

@@ -223,6 +223,9 @@ stdenv.mkDerivation ({
     "-DCMAKE_HIP_COMPILER=${rocmPackages.llvm.clang}/bin/clang"
     "-DCMAKE_HIP_ARCHITECTURES=${lib.concatStringsSep ";" gpuTargets}"
   ] ++ lib.optional (xrt != null) "-DXRT_DIR=${xrt}/opt/xilinx/xrt/share/cmake/XRT"
+  # Only the no-XRT build opts out; the default and release builds fail loudly
+  # when XRT is missing, so a release cannot silently ship without the NPU.
+  ++ [ "-DGUFO_REQUIRE_XRT=${if xrt != null then "ON" else "OFF"}" ]
   ++ lib.optional (npuDesigns != null) "-DGUFO_NPU_PREBUILT_DESIGNS=${npuDesigns}/share/gufo/npu"
   ++ lib.optional (iron != null && npuDesigns == null) "-DGUFO_IRON_PYTHON=${iron}/bin/python3"
   ++ lib.optional hasExtensionSdk "-DGUFO_SDK_INSTALL_DIR=${placeholder "sdk"}/lib/gufo/sdk"

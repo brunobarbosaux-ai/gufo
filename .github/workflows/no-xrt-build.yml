@@ -1,0 +1,44 @@
+name: No-XRT build
+
+# Proves the NPU runtime (XRT) is optional: the `no-xrt` package output builds
+# the GPU-only binary without XRT. Path-filtered to the build inputs so it does
+# not run on unrelated pull requests.
+on:
+  pull_request:
+    branches: [ main, staging ]
+    paths:
+      - 'CMakeLists.txt'
+      - 'cmake/**'
+      - 'src/platform/npu/**'
+      - '.devops/nix/**'
+      - '.github/workflows/no-xrt-build.yml'
+      - 'flake.nix'
+      - 'flake.lock'
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: GPU-only package (no XRT)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+        with:
+          determinate: false
+          extra-conf: |
+            extra-substituters = https://gufo.cachix.org
+            extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
+
+      - name: Build the GPU-only package without XRT
+        run: nix build .#no-xrt --no-link --print-build-logs
