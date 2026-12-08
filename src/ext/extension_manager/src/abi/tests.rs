@@ -317,6 +317,91 @@ fn resolve_arguments_reports_each_replacement() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// The process working directory, restored on drop so a failing assertion
+/// cannot leave a later test in the wrong directory. `env::lock` only
+/// serializes the tests that take it.
+struct CurrentDirectory(std::path::PathBuf);
+
+impl CurrentDirectory {
+    fn set(path: &std::path::Path) -> Self {
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(path).unwrap();
+        Self(previous)
+    }
+}
+
+impl Drop for CurrentDirectory {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
+fn resolve(config: &GufoExtensionConfig, state: &mut State, args: &[&[u8]]) -> GufoExtensionStatus {
+    let host = table(state);
+    let mut replaced = Vec::new();
+    // SAFETY: every pointer is valid for the call.
+    let result = unsafe {
+        model_resolve_arguments(args, config, &host, &mut |index, value| {
+            replaced.push((index, value.to_vec()));
+        })
+    };
+    state.replaced = replaced;
+    result.0
+}
+
+#[test]
+fn resolve_arguments_resolves_id_that_matches_a_cwd_directory() {
+    let _env = env::lock();
+    let root = crate::fs::scratch("abi-arguments-dir");
+    env::set("GUFO_MODELS_DIR", Some(&root));
+    env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
+    std::fs::write(
+        root.join("installed.json"),
+        br#"{"schema":1,"models":[{"id":"m","components":[{"option":"--model","entry":"a/b"}]}]}"#,
+    )
+    .unwrap();
+    // A directory named exactly like the model ID, in the current directory,
+    // must not be taken for a literal --model path. metadata() reports Ok for
+    // it, so before the fix the ID was left unresolved and the loader opened
+    // the directory instead of the first shard.
+    std::fs::create_dir_all(root.join("m")).unwrap();
+    let path = crate::fs::bytes(&root.join("m").join("a").join("b")).to_vec();
+    let _cwd = CurrentDirectory::set(&root);
+    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", b"m"];
+    let mut state = State::default();
+    let status = resolve(&config(b".so"), &mut state, &args);
+    env::set("GUFO_MODELS_DIR", None);
+    env::set("GUFO_EXTENSIONS_DIR", None);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(status, GufoExtensionStatus::Ok);
+    assert_eq!(state.replaced, [(3, path)]);
+}
+
+#[test]
+fn resolve_arguments_passes_through_a_cwd_directory_that_is_not_installed() {
+    let _env = env::lock();
+    let root = crate::fs::scratch("abi-arguments-dir-uninstalled");
+    env::set("GUFO_MODELS_DIR", Some(&root));
+    env::set("GUFO_EXTENSIONS_DIR", Some(&root.join("extensions")));
+    std::fs::write(root.join("installed.json"), br#"{"schema":1,"models":[]}"#).unwrap();
+    // Models can load from a directory (a model root). A CWD directory whose
+    // name is a catalog ID that is not installed must pass through unchanged,
+    // not fail as an uninstalled model.
+    let builtin: &[u8] = br#"[{"name":"e","version":"1.0.0","models":[{"id":"bigmodel","provider":"p","license":"mit","description":"d","components":[{"role":"weights","option":"--model","install":"required","entry":".","source":{"hf":"o/r","revision":"0123456789abcdef0123456789abcdef01234567"}}]}],"lock":{"models":{"bigmodel":{"weights":{"source":{"hf":"o/r","revision":"0123456789abcdef0123456789abcdef01234567"},"files":[{"path":"x.bin","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":5}]}}}}}]"#;
+    let config =
+        GufoExtensionConfig { builtin_models: GufoExtensionBytes::new(builtin), ..config(b".so") };
+    std::fs::create_dir_all(root.join("bigmodel")).unwrap();
+    let _cwd = CurrentDirectory::set(&root);
+    let args: [&[u8]; 4] = [b"gufo", b"serve", b"--model", b"bigmodel"];
+    let mut state = State::default();
+    let status = resolve(&config, &mut state, &args);
+    env::set("GUFO_MODELS_DIR", None);
+    env::set("GUFO_EXTENSIONS_DIR", None);
+    let _ = std::fs::remove_dir_all(&root);
+    assert_eq!(status, GufoExtensionStatus::Ok);
+    assert!(state.replaced.is_empty());
+}
+
 unsafe extern "C" fn space(_: *mut c_void, _: GufoExtensionBytes, bytes: *mut u64) -> c_int {
     // SAFETY: the crate passes a writable value.
     unsafe { *bytes = 1 << 40 };

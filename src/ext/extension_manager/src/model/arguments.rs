@@ -35,7 +35,10 @@ pub fn resolve_arguments(
         };
         i += 1;
         let id = &args[index][prefix.len()..];
-        if std::fs::metadata(fs::path(id)).is_ok() {
+        // An existing file is a literal path. A bare model ID that happens to
+        // match a directory in the CWD (e.g. `WORKDIR /models` with
+        // `--model qwen4-35b-a3b-q4`) is not a path, so it still resolves.
+        if fs::is_regular_file(&fs::path(id)).unwrap_or(false) {
             continue;
         }
         let reference = id.contains(&b'/') && source::has_source(host, id)?;
@@ -59,6 +62,12 @@ pub fn resolve_arguments(
                 let path = store::entry_path(directory, &found.id, component);
                 replace(index, &[prefix, fs::bytes(&path)].concat())?;
             }
+            continue;
+        }
+        // Some models load from a directory (a model root, e.g. MiniMax H3).
+        // Only after the installed models: a directory named like an installed
+        // ID is still that model, while an uninstalled one passes through.
+        if fs::is_directory(&fs::path(id)) {
             continue;
         }
         if reference || catalog::load(host, config, false)?.find(id).is_some() {
