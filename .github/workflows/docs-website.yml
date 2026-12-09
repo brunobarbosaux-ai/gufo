@@ -23,6 +23,9 @@ concurrency:
 jobs:
   dispatch:
     name: Request website development docs
+    # The website and the app that may dispatch to it belong to gufo-org; forks
+    # have neither.
+    if: github.repository == 'gufo-org/gufo'
     runs-on: ubuntu-latest
     steps:
       - name: Create website token
