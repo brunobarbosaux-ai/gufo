@@ -2,7 +2,7 @@
 # Gufo extension. Everything below the public <gufo/ext/...> surface is a copy:
 #   q35/family  Qwen family libraries (config, text, vision, kernels, hip_common)
 #   q35/model   the Qwen runner
-#   q35/fnext   Flash-Next's MMQ and routed-expert kernels
+#   q35/fnext   Flash-Next's headers the runner still includes
 
 set(Q35 ${GUFO_EXTENSION_BUILD_ROOT}/q35)
 
@@ -105,22 +105,21 @@ if(TARGET strycast_q35_kernels)
   set_property(SOURCE ${K}/routed_f16.hip
     APPEND PROPERTY COMPILE_OPTIONS -O3 -ffast-math -fno-finite-math-only)
 
-  # Flash-Next's MMQ library and routed-expert kernels, as in its extension.cmake.
-  set(MMQ ${Q35}/fnext/kernels/rocm/mmq)
-  set(MMQ_SOURCES ${MMQ}/qfn_ggml_stubs.hip.cpp ${MMQ}/qfn_mmq.hip.cpp ${MMQ}/mmid.hip.cpp
+  # The shared qwen4exp engine's MMQ library and the routed-expert and MTP
+  # candidate kernels the 35B uses, as in Gufo's qwen4exp CMake files.
+  set(MMQ ${Q35}/family/qwen4exp_mmq)
+  set(MMQ_SOURCES ${MMQ}/qwen4exp_ggml_stubs.hip.cpp ${MMQ}/qwen4exp_mmq.hip.cpp ${MMQ}/mmid.hip.cpp
     ${MMQ}/mmvq.hip.cpp ${MMQ}/moe_wave32.hip.cpp ${MMQ}/quantize.hip.cpp)
-  set(FNK_SOURCES ${Q35}/fnext/kernels/rocm/kernels.hip.cpp ${Q35}/fnext/kernels/rocm/w8a8_wave64.hip)
+  set(ENG ${Q35}/family/qwen4exp_engine/rocm)
+  set(FNK_SOURCES ${ENG}/kernels.hip.cpp ${ENG}/kernels_moe.hip.cpp)
   target_sources(strycast_q35_kernels PRIVATE ${MMQ_SOURCES} ${FNK_SOURCES})
   set_source_files_properties(${MMQ_SOURCES} ${FNK_SOURCES} PROPERTIES LANGUAGE HIP)
   set_property(SOURCE ${MMQ_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS GGML_HIP_NO_VMM)
   set_property(SOURCE ${MMQ_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
     -O3 -ffast-math -fno-finite-math-only -Wno-unused-value -Wno-unused-command-line-argument)
-  set_property(SOURCE ${Q35}/fnext/kernels/rocm/w8a8_wave64.hip
-    APPEND PROPERTY COMPILE_OPTIONS -mwavefrontsize64)
-  set_property(SOURCE ${FNK_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS QFN_ROCM_BUILD=1)
   set_property(SOURCE ${FNK_SOURCES} APPEND PROPERTY COMPILE_OPTIONS
     -O3 -ffast-math -fno-finite-math-only -Wno-unused-command-line-argument)
-  # The runner includes qfn_mmq.h too.
+  # The runner includes qwen4exp_mmq.h too.
   target_include_directories(strycast_q35_kernels SYSTEM PUBLIC ${MMQ})
   target_include_directories(strycast_q35_kernels SYSTEM PUBLIC ${ROCWMMA_INCLUDE_DIR})
   target_compile_definitions(strycast_q35_kernels PUBLIC ENGINE_ENABLE_HIP=1)

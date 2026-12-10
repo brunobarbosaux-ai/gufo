@@ -5,7 +5,7 @@ Usage: rename_ns.py <tree> <core-namespaces.txt>
 - gufo:: / namespace gufo become strycast:: / namespace strycast;
 - q35/ns.hpp makes every strycast namespace that mirrors a Gufo one see
   Gufo's names, and forward-declares the core types the copy only names;
-- the vendored MMQ library's C-linkage and global symbols get a q35_ prefix.
+- the vendored MMQ library's (qwen4exp_mmq_*) C-linkage and global symbols get a q35_ prefix.
 """
 import re, sys
 from pathlib import Path
@@ -20,13 +20,13 @@ forward = {
 # Forward-declaration-only blocks for those types; the shim declares them.
 fwd_block = re.compile(
     r"namespace gufo::(core|speculative) \{\n(?:class GgufReader;|struct SpeculativeOptions;)\n\}[^\n]*\n\n?")
-globals_ = re.compile(r"\b(qfn_mmq\w*|ggml_hip_get_device|ggml_hip_set_device|ggml_time_us)\b")
+globals_ = re.compile(r"\b(qwen4exp_mmq\w*|ggml_hip_get_device|ggml_hip_set_device|ggml_time_us)\b")
 
 def rename_globals(text):
     out = []
     for line in text.split("\n"):
         if not line.lstrip().startswith("#include"):
-            line = globals_.sub(lambda m: "q35_" + m.group(1)[len("qfn_"):] if m.group(1).startswith("qfn_")
+            line = globals_.sub(lambda m: "q35_" + m.group(1)[len("qwen4exp_"):] if m.group(1).startswith("qwen4exp_")
                                 else "q35_" + m.group(1), line)
         out.append(line)
     return "\n".join(out)

@@ -11,7 +11,7 @@ each Strycast release and tagged with the release's tag.
 (gufo-org/gufo-extension), which requires a new `MAJOR.MINOR.PATCH` for every
 registered release. Bump `version` in a Strycast release that changes the
 extension, and set `api_version` to the extension API revision of the Gufo tag
-Strycast is based on (0.3.67 for v0.40.0: the number of records under
+Strycast is based on (0.3.76 for v0.41.0: the number of records under
 `include/gufo/ext/changes/0.3/`, baseline excluded).
 
 ```sh
