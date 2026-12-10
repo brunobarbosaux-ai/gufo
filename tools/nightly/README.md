@@ -69,6 +69,35 @@ The launcher then reports to GitHub:
 
 A night is skipped when `staging` has not moved since the last run.
 
+## gfx1150 row (Strix Point)
+
+The same night, a Radeon 890M (gfx1150) host runs a short check of the same
+`staging` commit with [`gfx1150.sh`](gfx1150.sh). CI builds no gfx1150
+bundle, so the host builds `gufo` for gfx1150 itself, at `staging` and at
+`main`, in a CPU-only bench-queue job beside production. A second job then
+stops the host's serving units for about 10 minutes and, on one session with
+a 64K context, serves:
+
+- Qwen4 35B-A3B UD-Q4_K_XL with MTP on both builds, and without MTP on
+  `staging`;
+- Qwen3.6 35B-A3B UD-Q4_K_XL with DFlash2 on both builds.
+
+Each server answers six short prompts and two long ones (about 2K and 8K
+tokens) greedily ([`served_requests.py`](served_requests.py)).
+[`gfx1150_report.py`](gfx1150_report.py) fails the row when:
+
+- a model does not load, or uses more than 0.5 GiB more GPU memory than on
+  `main`;
+- an answer differs between `staging` and `main`, or between MTP and plain
+  decoding;
+- Qwen4's decode or 8K prefill speed drops by more than 8% against `main`
+  (a drop is measured once more on both builds and the better value counts);
+- a server log shows an HSA dispatch error.
+
+Its launcher sets the `nightly/gfx1150` status and posts its own comment on
+an open promotion PR. The row is informational: it neither labels the PR nor
+publishes the nightly pre-release.
+
 ## Host settings
 
 `run.sh --config FILE` reads these variables. For a manual run, `--phases`
@@ -85,3 +114,16 @@ picks some of `gpu_tests`, `functional` and `benchmarks`.
 | `FLASH_NEXT_GGUF`, `FLASH_NEXT_MTP` | Qwen3.8 Flash-Next UD-Q4_K_XL (first shard) and its shared Q8_0 MTP head |
 | `EMBEDDING_ROOT`, `ASR_ROOT` | Embedding Gemma 2 and Qwen3 ASR snapshots |
 | `FUNCTIONAL_ASSETS` | JSON mapping each `tests/functional/devlab.json` asset to its directory |
+
+### gfx1150 row
+
+`gfx1150.sh --config FILE` reads these variables.
+
+| Variable | Meaning |
+| --- | --- |
+| `ROCM_PATH` | ROCm 10.1 with the gfx1150 BLAS libraries (AMD's packages) |
+| `XILINX_XRT` | Optional XRT prefix for the NPU backend's headers and libraries |
+| `QWEN4_GGUF` | First shard of Qwen4 35B-A3B UD-Q4_K_XL |
+| `Q35_GGUF` | Qwen3.6 35B-A3B UD-Q4_K_XL |
+| `Q35_DRAFT` | Its DFlash2 draft |
+| `SERVING_UNITS` | A command printing the serving units to stop during the window |
