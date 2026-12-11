@@ -5,13 +5,18 @@ Two tables: the declared extension set with its certification status, and one
 row per tested model and quant with memory and speed. The largest context that
 fits a memory tier is
 
-    base = load_gib - kv_bytes_per_token * load_context
-    max  = (tier budget - headroom - base) / kv_bytes_per_token
+    base     = load_gib - kv_bytes_per_token * load_context
+    headroom = peak_gib - (base + kv_bytes_per_token * peak_context) + margin
+    max      = (tier budget - headroom - base) / kv_bytes_per_token
 
 rounded down to 1K tokens and capped at the model's native context. base is
-what the model holds with no KV: weights, recurrent state, buffers. The tier
-budgets and the headroom come from config.json and are copied into
-distribution.json, so the section renders from that file alone.
+what the model holds with no KV: weights, recurrent state, buffers. headroom
+is the working memory a request needs beyond that: the nightly measures the
+peak while serving a 32K-token request, and the margin covers what one
+measurement misses. An entry without a peak uses the fixed headroom instead.
+The tier budgets, the margin and the fixed headroom come from config.json and
+are copied into distribution.json, so the section renders from that file
+alone.
 
 Usage: table.py distribution.json [--out section.md]
 """
@@ -24,12 +29,25 @@ GIB = 1 << 30
 DOC = 'https://github.com/slimsami/strycast/blob/main/docs/internal/strycast-distribution.md'
 
 
-def max_context(entry, budget_gib, headroom_gib):
-    """Largest context in tokens for one session in the budget, or 0 when the model doesn't fit."""
+def headroom(entry, headroom_gib, margin_gib):
+    """GiB a request needs beyond weights and KV: measured when the entry has a peak."""
+    kv, load, peak = entry.get('kv_bytes_per_token'), entry.get('load_gib'), entry.get('peak_gib')
+    if peak is None or kv is None or load is None:
+        return headroom_gib
+    held = load * GIB + kv * (entry.get('peak_context', 0) - entry.get('load_context', 0))
+    return max(0.0, (peak * GIB - held) / GIB) + margin_gib
+
+
+def max_context(entry, budget_gib, headroom_gib, margin_gib=None):
+    """Largest context in tokens for one session in the budget, or 0 when the model doesn't fit.
+
+    Without margin_gib, headroom_gib is used as is; with it, a measured peak replaces it."""
     kv = entry.get('kv_bytes_per_token')
     load = entry.get('load_gib')
     if not kv or load is None:
         return None
+    if margin_gib is not None:
+        headroom_gib = headroom(entry, headroom_gib, margin_gib)
     base = load * GIB - kv * entry.get('load_context', 0)
     room = budget_gib * GIB - headroom_gib * GIB - base
     if room <= 0:
@@ -110,7 +128,8 @@ def model_rows(lock):
     lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
     for entry in sorted(lock['models'], key=lambda e: (e['path'], e['model'], e['quant'], e.get('arch', ''))):
         kv = entry.get('kv_bytes_per_token')
-        contexts = [context_cell(max_context(entry, tier['budget_gib'], lock['headroom_gib']),
+        contexts = [context_cell(max_context(entry, tier['budget_gib'], lock['headroom_gib'],
+                                             lock.get('margin_gib')),
                                  entry.get('native_context')) for tier in tiers]
         draft = speed_cell(entry, 'tg_draft')
         if draft != '–' and entry.get('draft'):
@@ -151,7 +170,9 @@ def render(lock, doc=DOC):
             out += [f"Measured by the nightly run `{nightly['run']}` on {nightly['host']}.", '']
         out += model_rows(lock)
         out += ['', f"One session. Max context = largest context whose KV fits the tier's GPU memory budget "
-                    f"after the model's own memory and {lock['headroom_gib']} GiB of headroom; "
+                    "after the model's own memory and the working memory measured at the 32K-token request "
+                    f"plus {lock.get('margin_gib', 0)} GiB ({lock['headroom_gib']} GiB in all where no peak was "
+                    'measured); '
                     'speeds in tokens/s at depth 0 and 32K.']
         for tier in lock['tiers']:
             if not tier.get('confirmed'):

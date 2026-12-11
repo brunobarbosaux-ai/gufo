@@ -35,8 +35,11 @@ installed is what Strycast tested.
 
 An extension release is **certified** for one Strycast release when the
 nightly run that tested that release's commit ran these checks on it, on Strix
-Halo (`gfx1151`), and on Strix Point (`gfx1150`) where the extension claims
-support:
+Halo (`gfx1151`). Strix Point (`gfx1150`) isn't checked yet: the gfx1150 row
+of the nightly tests the Strycast build only, so certification says nothing
+about extensions on Strix Point.
+
+The checks:
 
 1. **Load:** installs by digest on the Gufo tag and loads the model. GPU memory
    is recorded.
@@ -66,7 +69,8 @@ Each release's notes carry a table with one row per tested model and quant:
 file size, GPU memory at load, KV cost per token, the largest context that
 fits one session on a 96 GB and on a 128 GB machine, prefill and decode speed,
 gate results and status. The largest context is computed from the measured
-memory, with a few GiB of headroom (`tools/distribution/config.json`). The
+memory: weights, KV per token, and the working memory the nightly saw while
+serving a 32K-token request, plus a 1 GiB margin (`tools/distribution/config.json`). The
 prompt cache in host RAM (`--cache-ram-bytes`) comes out of the same memory
 and isn't counted.
 

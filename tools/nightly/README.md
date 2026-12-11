@@ -51,6 +51,16 @@ promotion to `main` is ready to merge in the morning. The host's launcher
    night fails past the same tolerances, or when a speculative completion
    differs from AR. Long contexts stay with the 35B and Ornith.
 
+5. **Distribution arm.** What each release declares
+   ([`tools/distribution`](../distribution/README.md#the-nightly-arm)): load
+   memory, KV per token, peak memory, smoke answers, draft against plain
+   decoding, the G4/G5 gates where the host has a captured llama.cpp arm, and
+   one speed row, for the Strycast models on this commit's bundle and for the
+   declared extensions installed by digest on stock Gufo at its tag. It writes
+   `distribution-results.json`, which the launcher attaches to the `nightly`
+   pre-release. It is informational: it never fails the night, and past the
+   deadline it is left out.
+
 Phases still pending at the host's deadline (08:00, `NIGHTLY_DEADLINE` in the
 launcher's environment) are skipped, which fails the night, so the host is back
 in production soon after.
@@ -101,7 +111,7 @@ publishes the nightly pre-release.
 ## Host settings
 
 `run.sh --config FILE` reads these variables. For a manual run, `--phases`
-picks some of `gpu_tests`, `functional` and `benchmarks`.
+picks some of `gpu_tests`, `functional`, `benchmarks` and `distribution`.
 
 | Variable | Meaning |
 | --- | --- |
@@ -114,6 +124,9 @@ picks some of `gpu_tests`, `functional` and `benchmarks`.
 | `FLASH_NEXT_GGUF`, `FLASH_NEXT_MTP` | Qwen3.8 Flash-Next UD-Q4_K_XL (first shard) and its shared Q8_0 MTP head |
 | `EMBEDDING_ROOT`, `ASR_ROOT` | Embedding Gemma 2 and Qwen3 ASR snapshots |
 | `FUNCTIONAL_ASSETS` | JSON mapping each `tests/functional/devlab.json` asset to its directory |
+| `FLASH_NEXT_IQ4XS_GGUF` | Flash-Next UD-IQ4_XS (first shard), for the distribution arm |
+| `DIST_ORACLE_DIR` | Captured llama.cpp arms for the distribution arm's gates, one directory per `oracle` of `tools/distribution/arm.json` |
+| `DIST_STOCK_ROOT` | Optional: where stock Gufo is built per tag (default `~/strycast-nightly/stock`) |
 
 ### gfx1150 row
 

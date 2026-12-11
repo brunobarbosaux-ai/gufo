@@ -1,0 +1,8 @@
+{
+  "extensions": [
+    {"id": "strycast_qwen35moe", "version": "0.4.0", "path": "B"},
+    {"id": "flash_next_iq", "version": "0.3.1", "path": "B"},
+    {"id": "flint", "version": "0.5.0", "path": "B", "certify": false,
+     "reason": "does not build on Gufo v0.40+"}
+  ]
+}

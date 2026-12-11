@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Nightly Strix Halo run of a staging commit: GPU tests, Gufo's functional suite
-# and the Strycast model benchmarks. Run on the GPU host by its nightly launcher
+# Nightly Strix Halo run of a staging commit: GPU tests, Gufo's functional suite,
+# the Strycast model benchmarks and the distribution arm. Run on the GPU host by its nightly launcher
 # inside a bench-queue job, from a checkout of the commit under test.
 #
 # Usage: run.sh --config FILE --head-bundle DIR --base-bundle DIR --out DIR [--deadline HH:MM]
-#               [--phases "gpu_tests functional benchmarks"]
+#               [--phases "gpu_tests functional benchmarks distribution"]
 #   --config       host settings (model paths, toolchain); see tools/nightly/README.md
 #   --head-bundle  portable Linux bundle CI built for this commit (bin/, runtime/)
 #   --base-bundle  the same for main (or a commit with main's tree), the timing
 #                  baseline of the functional suite
 #   --out          results: result.json, report.md, logs/
 #   --deadline     local time after which phases still pending are skipped
-#   --phases       the phases to run, for a manual run; a night runs all three
+#   --phases       the phases to run, for a manual run; a night runs all four
 #                  (short_benchmarks alone runs the short-context part of benchmarks)
 #
 # result.json holds {"state": "success" | "failure", "description": ...}; the
@@ -19,7 +19,7 @@
 set -uo pipefail
 
 deadline=
-phases=(gpu_tests functional benchmarks)
+phases=(gpu_tests functional benchmarks distribution)
 while [ $# -gt 0 ]; do
   case $1 in
     --config) config=$2 ;;
@@ -443,8 +443,45 @@ short_benchmarks() {
     fail "short-context benchmark regressions"
 }
 
+# 4. Distribution arm: what each release declares (tools/distribution/arm.py).
+# Load memory, KV per token, peak memory, smoke answers, draft == AR, the gates
+# where the host has an oracle arm and one speed row, for the Strycast models
+# and for the declared extensions on stock Gufo at this commit's tag. It writes
+# distribution-results.json, which the launcher attaches to the nightly
+# pre-release. It never fails the night: a problem fails the entries it
+# touches, with its reason, and they show as not certified in the release.
+distribution() {
+  local tag stock_prefix='' stock_error='' root=${DIST_STOCK_ROOT:-$HOME/strycast-nightly/stock}
+  tag=v$(cat "$src/version.txt")
+  # Stock Gufo is built once per tag; the night after a rebase pays for it, so
+  # it starts only with enough time left for it and a few entries.
+  if [ -n "$deadline_at" ] && [ ! -f "$root/$tag/prefix/.complete" ] &&
+     [ $((deadline_at - $(date +%s))) -lt 5400 ]; then
+    stock_error="stock Gufo $tag was not built: too close to the deadline"
+  else
+    log "stock Gufo $tag"
+    stock_prefix=$(TOOLCHAIN=$TOOLCHAIN bash "$src/tools/distribution/stock-gufo.sh" "$tag" "$root"                    2> "$out/logs/stock-gufo.log") ||
+      { stock_prefix=''; stock_error="stock Gufo $tag did not build: $(tail -1 "$out/logs/stock-gufo.log")"; }
+  fi
+  log "distribution arm"
+  # The arm reads model paths from the host settings by name.
+  ( set -a
+    # shellcheck source=/dev/null
+    source "$config"
+    set +a
+    python3 "$src/tools/distribution/arm.py" --strycast-gufo "$head_gufo" --gufo-tag "$tag"       --stock-prefix "$stock_prefix" --stock-runner "$TOOLCHAIN/run-rocm10.sh"       --stock-build-error "$stock_error" --out "$out/distribution-results.json" --work "$out/distribution"       --commit "$sha" --run "$(basename "$out")" --deadline-at "${deadline_at:-0}"
+  ) > "$out/logs/distribution.log" 2>&1
+  python3 "$src/tools/distribution/arm_report.py" "$out/distribution-results.json" >> "$report" 2>> "$out/logs/distribution.log"
+}
+
 for i in "${!phases[@]}"; do
   phase=${phases[$i]}
+  # The distribution arm is informational: past the deadline it is left out
+  # without failing the night.
+  if [ "$phase" = distribution ] && [ -n "$deadline_at" ] && [ "$(date +%s)" -gt "$deadline_at" ]; then
+    log "distribution arm not run: past $deadline"
+    continue
+  fi
   late "$phase" && continue
   cd "$src" || exit 1
   $phase

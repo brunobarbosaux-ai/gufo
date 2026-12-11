@@ -1,0 +1,27 @@
+{
+  "comment": "What the nightly distribution arm measures (arm.py). gguf and draft model values name host settings (tools/nightly/README.md); oracle names a directory of the host's DIST_ORACLE_DIR holding a captured llama.cpp arm for the gates.",
+  "load_contexts": [16384, 65536],
+  "speed_depths": [0, 32768],
+  "entries": [
+    {"path": "A", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q4_K_XL", "gguf": "Q35_Q4",
+     "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}},
+    {"path": "A", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q6_K_XL", "gguf": "Q35_Q6",
+     "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}},
+    {"path": "A", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q8_K_XL", "gguf": "Q35_Q8",
+     "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}, "oracle": "qwen36-35b-a3b-ud-q8_k_xl"},
+    {"path": "A", "model": "Qwen3.6-35B-A3B", "quant": "Q4_K_M", "gguf": "Q35_Q4KM",
+     "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}, "oracle": "qwen36-35b-a3b-q4_k_m"},
+    {"path": "A", "model": "Ornith-1.5-122B", "quant": "Q4_K_M", "gguf": "ORNITH_GGUF",
+     "draft": {"mode": "mtp", "model": "ORNITH_GGUF", "tokens": 2}},
+    {"path": "A", "model": "Qwen3.8-27B", "quant": "UD-Q4_K_XL", "gguf": "QWEN27_GGUF",
+     "draft": {"mode": "dflash2", "model": "QWEN27_DFLASH"}},
+    {"path": "A", "model": "Qwen3.8-Flash-Next", "quant": "UD-Q4_K_XL", "gguf": "FLASH_NEXT_GGUF",
+     "draft": {"mode": "mtp", "model": "FLASH_NEXT_MTP"}, "oracle": "qwen38-flash-next-ud-q4_k_xl"},
+    {"path": "A", "model": "Qwen3.8-Flash-Next", "quant": "UD-IQ4_XS", "gguf": "FLASH_NEXT_IQ4XS_GGUF",
+     "draft": {"mode": "mtp", "model": "FLASH_NEXT_MTP"}},
+    {"path": "B", "extension": "strycast_qwen35moe", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q4_K_XL",
+     "gguf": "Q35_Q4", "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}},
+    {"path": "B", "extension": "strycast_qwen35moe", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q8_K_XL",
+     "gguf": "Q35_Q8", "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}, "oracle": "qwen36-35b-a3b-ud-q8_k_xl"}
+  ]
+}

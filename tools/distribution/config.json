@@ -7,6 +7,7 @@
     "source_build": ["gfx1151", "gfx1150"]
   },
   "headroom_gib": 4,
+  "margin_gib": 1,
   "tiers": [
     {"name": "96 GB", "budget_gib": 88, "confirmed": false,
      "note": "pending confirmation on #97 from a 96 GB owner"},

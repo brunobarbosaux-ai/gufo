@@ -245,6 +245,7 @@ def build(repo, release, commit, config, declared, index, results, fetch=True):
         'architectures': config['architectures'],
         'tiers': config['tiers'],
         'headroom_gib': config['headroom_gib'],
+        'margin_gib': config['margin_gib'],
         'nightly': (results or {}).get('nightly'),
         'extensions': extensions,
         'models': entries,

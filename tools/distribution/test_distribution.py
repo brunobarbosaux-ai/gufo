@@ -1,9 +1,10 @@
-"""Tests for lock.py and table.py on a throwaway Git repository and fixture data.
+"""Tests for lock.py, table.py and arm.py's pure parts on a throwaway Git repository and fixture data.
 
 testdata/index.json is a cut of the gufo-org/gufo-extension registry;
 testdata/results.json holds illustrative values, not measurements.
 """
 import json
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,11 +14,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import arm  # noqa: E402
 import lock  # noqa: E402
 import table  # noqa: E402
 
 CONFIG = json.loads((HERE / 'config.json').read_text())
-DECLARED = json.loads((HERE / 'extensions.json').read_text())
+DECLARED = json.loads((HERE / 'testdata' / 'extensions.json').read_text())
 INDEX = json.loads((HERE / 'testdata' / 'index.json').read_text())
 RESULTS_PATH = HERE / 'testdata' / 'results.json'
 
@@ -156,6 +158,19 @@ class TableTest(unittest.TestCase):
         self.assertEqual(table.max_context(mid, 120, 4), 98304)  # 6 GiB / 64 KiB
         self.assertIsNone(table.max_context({'load_gib': 1.0}, 120, 4))
 
+    def test_measured_headroom(self):
+        # 20 GiB at 16K, 24 GiB of KV per 192K tokens; the 64K server peaked 3 GiB above weights + KV.
+        kv = 128 * 1024
+        entry = {'load_gib': 22.0, 'load_context': 16384, 'kv_bytes_per_token': kv,
+                 'peak_gib': 22.0 + 6.0 + 3.0, 'peak_context': 65536, 'native_context': 1 << 20}
+        self.assertAlmostEqual(table.headroom(entry, 4, 1), 4.0)
+        # base = 20 GiB; (40 - 4 - 20) GiB / 128 KiB = 128K tokens.
+        self.assertEqual(table.max_context(entry, 40, 4, 1), 131072)
+        less = dict(entry, peak_gib=27.5)  # under weights + KV: no negative headroom
+        self.assertAlmostEqual(table.headroom(less, 4, 1), 1.0)
+        no_peak = {key: value for key, value in entry.items() if key != 'peak_gib'}
+        self.assertEqual(table.headroom(no_peak, 4, 1), 4)
+
     def test_context_cells(self):
         self.assertEqual(table.context_cell(262144, 262144), '256K (native)')
         self.assertEqual(table.context_cell(98304, 262144), '96K')
@@ -225,6 +240,94 @@ class ReleaseSectionTest(unittest.TestCase):
             self.assertEqual((release / 'notes.md').read_text(), self.NOTES)
             self.assertFalse((release / 'distribution.json').exists())
             self.assertIn('::warning::', done.stdout)
+
+
+def gguf_bytes(items):
+    """A GGUF header with the given metadata (str, int or list values) and no tensors."""
+    def text(value):
+        data = value.encode()
+        return struct.pack('<Q', len(data)) + data
+    out = b'GGUF' + struct.pack('<IQQ', 3, 0, len(items))
+    for key, value in items:
+        out += text(key)
+        if isinstance(value, str):
+            out += struct.pack('<I', 8) + text(value)
+        elif isinstance(value, list) and value and isinstance(value[0], str):
+            out += struct.pack('<IIQ', 9, 8, len(value)) + b''.join(text(v) for v in value)
+        elif isinstance(value, list):
+            out += struct.pack('<IIQ', 9, 5, len(value)) + struct.pack(f'<{len(value)}i', *value)
+        else:
+            out += struct.pack('<II', 4, value)
+    return out
+
+
+class ArmTest(unittest.TestCase):
+    def test_native_context(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'm.gguf'
+            path.write_bytes(gguf_bytes([('general.architecture', 'qwen35moe'),
+                                         ('tokenizer.ggml.tokens', ['a', 'bb', 'ccc']),
+                                         ('qwen35moe.rope.dims', [1, 2, 3]),
+                                         ('qwen35moe.context_length', 262144)]))
+            self.assertEqual(arm.native_context(str(path)), 262144)
+
+    def test_model_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for i in (1, 2, 3):
+                (Path(tmp) / f'm-0000{i}-of-00003.gguf').write_bytes(b'x' * i)
+            (Path(tmp) / 'm-00001-of-00002.gguf').write_bytes(b'y')
+            first = str(Path(tmp) / 'm-00001-of-00003.gguf')
+            self.assertEqual(len(arm.model_files(first)), 3)
+            self.assertEqual(arm.model_files(str(Path(tmp) / 'single.gguf')), [str(Path(tmp) / 'single.gguf')])
+
+    def test_decide(self):
+        good = {'load_gib': 20.0, 'smoke': {'passed': 5, 'total': 6}, 'draft': 'mtp',
+                'draft_matches_ar': True, 'gates': {'G4': 'pass'}}
+        self.assertEqual(arm.decide(good), ('passed', None))
+        status, reason = arm.decide(dict(good, smoke={'passed': 4, 'total': 6}, draft_matches_ar=False,
+                                         gates={'G4': 'pass', 'G5': 'fail'}))
+        self.assertEqual(status, 'failed')
+        self.assertEqual(reason, 'smoke 4/6; mtp output differs from plain decoding; gate G5 failed')
+
+    def test_resolve(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            gguf = Path(tmp) / 'm.gguf'
+            gguf.write_bytes(b'')
+            spec = {'gguf': 'M', 'draft': {'mode': 'dflash2', 'model': 'D', 'tokens': 7}}
+            self.assertIn('not configured', arm.resolve(spec, {})[1])
+            self.assertIn('draft model', arm.resolve(spec, {'M': str(gguf)})[1])
+            resolved, problem = arm.resolve(spec, {'M': str(gguf), 'D': str(gguf)})
+            self.assertIsNone(problem)
+            self.assertEqual(resolved['draft_spec']['path'], str(gguf))
+
+    def test_serve_arguments(self):
+        server = arm.Server(['gufo', {'gguf': 'm.gguf', 'context': 16384,
+                                      'draft': {'mode': 'dflash2', 'path': 'd.gguf', 'tokens': 7,
+                                                'policy': 'adaptive'}}], {}, '/dev/null')
+        command = ' '.join(server.command)
+        self.assertIn('--sessions 1 llm --model m.gguf --context 16384', command)
+        self.assertIn('--speculative dflash2 --dflash-model d.gguf --draft-tokens 7 --draft-policy adaptive',
+                      command)
+        mtp = arm.Server(['gufo', {'gguf': 'm.gguf', 'context': 1, 'draft': {'mode': 'mtp'}}], {}, '/dev/null')
+        self.assertTrue(' '.join(mtp.command).endswith('--speculative mtp'))
+
+    def test_install_helpers(self):
+        self.assertEqual(arm.bare_digest('sha256:ab12'), 'ab12')
+        self.assertEqual(arm.bare_digest('ab12'), 'ab12')
+        log = ('[3/9] Building\n/s/ext/.staging/source/src/provider.cpp:18:7: error: no matching function\n'
+               'src/x.cpp:2:1: error: later\nError: building extension x failed\n')
+        self.assertEqual(arm.install_error(log, 1), 'src/provider.cpp:18:7: error: no matching function')
+        self.assertEqual(arm.install_error('fatal: unable to access\n', 128), 'exit 128')
+        self.assertEqual(arm.install_error('Error: digest mismatch\n', 1), 'Error: digest mismatch')
+
+    def test_plan_is_consistent(self):
+        plan = json.loads((HERE / 'arm.json').read_text())
+        declared = {item['id'] for item in DECLARED['extensions']}
+        for spec in plan['entries']:
+            self.assertIn(spec['path'], ('A', 'B'))
+            if spec['path'] == 'B':
+                self.assertIn(spec['extension'], declared)
+        self.assertEqual(len(plan['load_contexts']), 2)
 
 
 if __name__ == '__main__':
