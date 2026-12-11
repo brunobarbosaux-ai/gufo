@@ -9,11 +9,19 @@ the open-source inference engine for AMD Strix Halo. Gufo supports only the best
 model for each size on a 128 GiB Strix Halo. Strycast takes models that aren't
 Gufo's first choice there but are worth running anyway:
 
-- **Smaller memory.** Models that fit a 64 GiB Strix Halo or a Ryzen AI laptop
-  (gfx1150) where Gufo's flagship models don't.
+- **Smaller memory.** Models and quants that fit a 96 or 64 GiB Strix Halo or a
+  Ryzen AI laptop (gfx1150) where Gufo's flagship models don't.
 - **A specific use case.** For example, a low-latency local assistant (Home
   Assistant voice control) that leaves room on the same box for speech-to-text,
   text-to-speech, embeddings and reranking.
+
+Strycast is moving towards owning the evidence rather than the build
+([#97](https://github.com/slimsami/strycast/issues/97)): a nightly run on real
+Strix hardware, quality gates against llama.cpp, tested releases and numbers
+per quant and memory size. Model code moves out of the fork step by step,
+upstream to Gufo where it fits and into extensions for stock Gufo where it
+doesn't, and Strycast certifies the extensions it tests. That is an experiment,
+reviewed in February 2027.
 
 Strycast tracks Gufo releases and is rebased on each one, or on a newer Gufo
 `main` commit when it needs work that is not released yet (currently Gufo
@@ -25,13 +33,21 @@ with these models here, not upstream.
 | --- | --- | --- | --- | --- |
 | [Qwen3.6 35B-A3B](docs/internal/models/qwen3.6-35b-a3b/README.md) | Q4/Q4_K_M/Q6/Q8, AR, DFlash2, MTP | Unsloth [Q4_K_XL](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf) / [Q6_K_XL](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q6_K_XL.gguf) / [Q8_K_XL](https://huggingface.co/unsloth/Qwen3.6-35B-A3B-MTP-GGUF/blob/5bc3e238d916f48a861bac2f8a1990a0e9b7e98d/Qwen3.6-35B-A3B-UD-Q8_K_XL.gguf) · lmstudio [Q4_K_M](https://huggingface.co/lmstudio-community/Qwen3.6-35B-A3B-GGUF/blob/68a34855558af61cbef0324d31f411be8a506b08/Qwen3.6-35B-A3B-Q4_K_M.gguf) · [DFlash2 Q8_0](https://huggingface.co/aminya/Qwen3.6-35B-A3B-DFlash2-GGUF/blob/1e26e3499d865b9d2fc55e019d65b3f0e8ab6846/Qwen3.6-35B-A3B-DFlash2-Q8_0.gguf) | Q4: **3,400.57 tok/s pp**; up to **218.56 tok/s tg** single user and **269.74 aggregated tok/s** on 8 concurrent requests with DFlash2 · [Benchmarks](docs/internal/models/qwen3.6-35b-a3b/BENCHMARKS.md) | [Quality](docs/internal/models/qwen3.6-35b-a3b/QUALITY.md) |
 | [Ornith 1.5 122B](docs/internal/models/ornith-1.5-122b/README.md) (Qwen3.5-122B-A10B fine-tune) | Q4_K_M, images, AR, MTP | [Q4_K_M](https://huggingface.co/ornith-ai/Ornith-1.5-122B-GGUF/blob/8d5893d767c449a4f18dd08f4bb6d0d6d4426175/Ornith-1.5-122B-Q4_K_M.gguf) · [mmproj BF16](https://huggingface.co/ornith-ai/Ornith-1.5-122B-GGUF/blob/8d5893d767c449a4f18dd08f4bb6d0d6d4426175/mmproj-Ornith-1.5-122B-BF16.gguf) | **1,079.22 tok/s pp** (AR); up to **36.39 tok/s tg** single user with MTP; multiple users not measured yet · [Benchmarks](docs/internal/models/ornith-1.5-122b/BENCHMARKS.md) | [Quality](docs/internal/models/ornith-1.5-122b/QUALITY.md) |
-| [Qwen3.8 Flash-Next UD-IQ4_XS](docs/internal/models/qwen3.8-flash-next-iq4-xs/README.md) (for 96 GB) | IQ4_XS, images, AR, MTP | Unsloth [UD-IQ4_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-IQ4_XS) · [MTP Q8_0](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39ee97821de2c9009abb7e93950eec396e66/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf) · [mmproj BF16](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39ee97821de2c9009abb7e93950eec396e66/mmproj-BF16.gguf) | 96 GB Evo-X2: **1,876.70 tok/s pp** (AR); up to **161.75 tok/s tg** single user and **252.61 aggregated tok/s** on 8 concurrent requests with MTP · [Benchmarks](docs/internal/models/qwen3.8-flash-next-iq4-xs/BENCHMARKS.md) | [Quality](docs/internal/models/qwen3.8-flash-next-iq4-xs/QUALITY.md) |
+| [Qwen3.8 Flash-Next UD-IQ4_XS](docs/internal/models/qwen3.8-flash-next-iq4-xs/README.md) (for 96 GB) | IQ4_XS, images, AR, MTP, DFlash2 | Unsloth [UD-IQ4_XS](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/tree/38bb39ee97821de2c9009abb7e93950eec396e66/UD-IQ4_XS) · [MTP Q8_0](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39ee97821de2c9009abb7e93950eec396e66/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf) · [mmproj BF16](https://huggingface.co/unsloth/Qwen3.8-Flash-Next-GGUF/blob/38bb39ee97821de2c9009abb7e93950eec396e66/mmproj-BF16.gguf) | 96 GB Evo-X2: **1,876.70 tok/s pp** (AR); up to **161.75 tok/s tg** single user and **252.61 aggregated tok/s** on 8 concurrent requests with MTP · [Benchmarks](docs/internal/models/qwen3.8-flash-next-iq4-xs/BENCHMARKS.md) | [Quality](docs/internal/models/qwen3.8-flash-next-iq4-xs/QUALITY.md) |
 
 Same measurement rules as Gufo's [benchmarks](docs/benchmarks.md).
 Qwen3.6 35B-A3B was [gufo-org/gufo#299](https://github.com/gufo-org/gufo/pull/299);
 Ornith 1.5 122B was contributed by [@lucasmcoleman](https://github.com/lucasmcoleman)
 in [#12](https://github.com/slimsami/strycast/pull/12), formerly
 [gufo-org/gufo#735](https://github.com/gufo-org/gufo/pull/735).
+
+Qwen3.6 35B-A3B also runs on stock Gufo as the `strycast_qwen35moe` extension
+(`gufo extension install strycast_qwen35moe`), generated from this tree
+([details](tools/extension/qwen35moe/README.md)). Strycast also adds an 8-bit
+KV cache (`--kv-cache q8_0`) to the 35B-A3B and to Gufo's Qwen3.8 27B
+([notes](docs/internal/models/qwen3.8-27b/README.md#8-bit-kv-cache)), which
+holds 34 instead of 64 KiB per token on the 27B. Gufo doesn't plan an 8-bit
+KV cache for now, so it stays here.
 
 ### Strix Point (gfx1150)
 
@@ -40,7 +56,11 @@ Strycast also builds for Strix Point, the Ryzen AI 300 series with a Radeon
 compute units and a smaller register file, so it needs its own code objects:
 `-DCMAKE_HIP_ARCHITECTURES=gfx1150`, or `"gfx1151;gfx1150"` for one binary that
 runs on both ([build notes](docs/strix-point.md)). Release
-bundles are still gfx1151 only.
+bundles are still gfx1151 only. Each night a Radeon 890M machine builds and
+checks `staging` for gfx1150 too ([details](tools/nightly/README.md#gfx1150-row-strix-point)).
+Gufo `main` has gfx1150 support since
+[gufo-org/gufo#682](https://github.com/gufo-org/gufo/pull/682); Strycast drops
+its own copy at the first rebase onto a Gufo tag that carries it.
 
 Don't run a gfx1151 build on Strix Point with
 `HSA_OVERRIDE_GFX_VERSION=11.5.1`. Some kernels then work, but every gfx1151
@@ -57,12 +77,13 @@ Measured on a Radeon 890M (16 CUs, 96 GB DDR5-5600, 80 GiB GTT), greedy:
 | Qwen4 35B-A3B UD-Q4_K_XL | 1,049 / 1,027 tok/s | 21.0 tok/s | 28.6 tok/s (MTP) |
 
 On the 35B the gfx1150 build gives byte-identical answers to the gfx1151 code
-objects on the same GPU, at the same speed. Qwen4 35B-A3B uses the MTP block
-built into its GGUF (no DFlash2 drafter exists for it); its greedy answers with
-MTP are byte-identical to AR, and two sessions of 262,144 tokens take 34.5 GiB
+objects on the same GPU, at the same speed. The Qwen4 35B-A3B row uses the MTP
+block built into its GGUF (Gufo's DFlash2 drafter for it has not been measured
+on Strix Point yet); its greedy answers with MTP are byte-identical to AR, and two sessions of 262,144 tokens take 34.5 GiB
 of GPU memory. The Qwen4 row is `gufo bench -p 2048,8192 -n 128 -r 2` on
-v0.40.0-strycast.2 (December 7, 2026). Qwen3.8 Flash-Next does not fit in
-96 GB.
+v0.40.0-strycast.2 (December 7, 2026). Qwen3.8 Flash-Next UD-Q4_K_XL does
+not fit in the 80 GiB of GPU memory there; UD-IQ4_XS has not been tried on
+Strix Point.
 
 ### Maintainers
 
@@ -71,7 +92,7 @@ v0.40.0-strycast.2 (December 7, 2026). Qwen3.8 Flash-Next does not fit in
   serve-path quality gates ([#58](https://github.com/slimsami/strycast/pull/58))
   on model and quantization PRs, quantization-kernel reviews, and shared
   rebase and release duty. Maintainer of the
-  [Flint](https://github.com/gufo-org/gufo-extension) extension for Gufo.
+  [Flint](https://github.com/brunobarbosaux-ai/flint-gufo-extension) extension for Gufo.
 
 ### Credits
 
@@ -132,6 +153,12 @@ bar:
 - Changes must leave the outputs of Gufo's own models byte-identical.
 - Build with the ROCm 10.1 toolchain Gufo pins; other compilers can break the
   bit-exact checks.
+- Model and quantization PRs pass the serve-path quality gates against
+  llama.cpp ([tools/gates](tools/gates/README.md)).
+
+Code Gufo would take is better sent there, and a model Gufo won't take can
+also ship as an extension for stock Gufo; the nightly can test and certify it
+either way ([Strycast as a distribution](docs/internal/strycast-distribution.md)).
 
 A model PR can be opened at any stage, so the work is visible and can be
 reviewed as it goes. It is merged only once Strycast runs the model faster than
@@ -150,7 +177,7 @@ admin:
 
 1. Rebase `staging` onto the new tag on a branch named `rebase/<tag>` (or onto
    a `main` commit on `rebase/main-<commit>`), update "currently Gufo" above
-   (`v0.33.0`, or `main` and the commit's first eight hex digits), and open a
+   (for example `v0.41.0`, or `main` and the commit's first eight hex digits), and open a
    PR against `staging`. A commit the new base makes obsolete may be dropped:
    name it in a `Drops: <its subject>` trailer of a commit on the branch, and
    say why in that commit.
@@ -176,8 +203,9 @@ and the model benchmarks on the head of `staging`
 ([details](tools/nightly/README.md)). It reports to the `staging` → `main`
 promotion PR, opening it when needed, sets a `nightly/athena` status on it,
 and labels it `gpu-checked` after a passing night, so it can be merged in the
-morning. The nightly run is being set up, and the status will become a
-required check for merging into `main`.
+morning. The status is not a required check yet; promotions wait for a
+passing night by convention. A Strix Point machine runs a shorter check of the
+same commit and sets `nightly/gfx1150`.
 
 Every push to `main`, whether a promotion or a rebase, is released once its
 checks pass, by the [Strycast release](.github/workflows/release.yml)
