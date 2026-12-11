@@ -328,6 +328,17 @@ class ArmTest(unittest.TestCase):
             if spec['path'] == 'B':
                 self.assertIn(spec['extension'], declared)
         self.assertEqual(len(plan['load_contexts']), 2)
+        # Entries sharing a model and quant must be told apart by a variant.
+        names = [arm.entry_name(spec) + spec.get('extension', '') for spec in plan['entries']]
+        self.assertEqual(len(names), len(set(names)))
+
+    def test_variant(self):
+        spec = {'path': 'A', 'model': 'Qwen3.8-Flash-Next', 'quant': 'UD-IQ4_XS', 'variant': 'DFlash2'}
+        self.assertEqual(arm.entry_name(spec), 'A Qwen3.8-Flash-Next UD-IQ4_XS DFlash2')
+        self.assertEqual(table.model_label(spec), 'Qwen3.8-Flash-Next UD-IQ4_XS, DFlash2')
+        del spec['variant']
+        self.assertEqual(arm.entry_name(spec), 'A Qwen3.8-Flash-Next UD-IQ4_XS')
+        self.assertEqual(table.model_label(spec), 'Qwen3.8-Flash-Next UD-IQ4_XS')
 
 
 if __name__ == '__main__':

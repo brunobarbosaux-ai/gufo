@@ -525,6 +525,12 @@ def resolve(spec, environ):
     return resolved, None
 
 
+def entry_name(spec):
+    """'PATH model quant', plus the variant when one model and quant has several entries."""
+    name = f"{spec['path']} {spec['model']} {spec['quant']}"
+    return f"{name} {spec['variant']}" if spec.get('variant') else name
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--strycast-gufo', required=True, help="the bundle's bin/gufo (path A)")
@@ -543,7 +549,7 @@ def main():
     parser.add_argument('--run', default='')
     parser.add_argument('--deadline-at', type=float, default=0, help='epoch seconds; no entry starts after it')
     parser.add_argument('--only', default='*',
-                        help='comma-separated fnmatch patterns on "PATH model quant", for a manual run')
+                        help='comma-separated fnmatch patterns on "PATH model quant [variant]", for a manual run')
     parser.add_argument('--stock-build-error', default='', help='why the stock build is missing, for path B')
     args = parser.parse_args()
 
@@ -580,12 +586,12 @@ def main():
     install_state = {}
 
     entries = [spec for spec in plan['entries']
-               if any(fnmatch.fnmatch(f"{spec['path']} {spec['model']} {spec['quant']}", pattern)
+               if any(fnmatch.fnmatch(entry_name(spec), pattern)
                       for pattern in args.only.split(','))]
     for number, spec in enumerate(entries, 1):
-        label = f"{spec['path']} {spec['model']} {spec['quant']}" + \
+        label = entry_name(spec) + \
             (f" ({spec['extension']})" if spec.get('extension') else '')
-        entry = {key: spec[key] for key in ('path', 'model', 'quant')}
+        entry = {key: spec[key] for key in ('path', 'model', 'quant', 'variant') if key in spec}
         entry['arch'] = 'gfx1151'
         if spec.get('extension'):
             entry['extension'] = spec['extension']

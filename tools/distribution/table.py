@@ -95,6 +95,8 @@ def status_cell(entry):
 
 def model_label(entry):
     label = f"{entry['model']} {entry['quant']}"
+    if entry.get('variant'):
+        label += f", {entry['variant']}"
     if entry.get('extension'):
         label += f" (`{entry['extension']}`)"
     if entry.get('arch', 'gfx1151') != 'gfx1151':
@@ -126,7 +128,7 @@ def model_rows(lock):
               + [tier_header(tier) for tier in tiers]
               + ['pp 0/32K', 'tg AR 0/32K', 'tg draft 0/32K', 'Gates', 'Status'])
     lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
-    for entry in sorted(lock['models'], key=lambda e: (e['path'], e['model'], e['quant'], e.get('arch', ''))):
+    for entry in sorted(lock['models'], key=lambda e: (e['path'], e['model'], e['quant'], e.get('variant', ''), e.get('arch', ''))):
         kv = entry.get('kv_bytes_per_token')
         contexts = [context_cell(max_context(entry, tier['budget_gib'], lock['headroom_gib'],
                                              lock.get('margin_gib')),

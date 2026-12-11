@@ -19,6 +19,8 @@
      "draft": {"mode": "mtp", "model": "FLASH_NEXT_MTP"}, "oracle": "qwen38-flash-next-ud-q4_k_xl"},
     {"path": "A", "model": "Qwen3.8-Flash-Next", "quant": "UD-IQ4_XS", "gguf": "FLASH_NEXT_IQ4XS_GGUF",
      "draft": {"mode": "mtp", "model": "FLASH_NEXT_MTP"}},
+    {"path": "A", "model": "Qwen3.8-Flash-Next", "quant": "UD-IQ4_XS", "variant": "DFlash2",
+     "gguf": "FLASH_NEXT_IQ4XS_GGUF", "draft": {"mode": "dflash2", "model": "FLASH_NEXT_DFLASH"}},
     {"path": "B", "extension": "strycast_qwen35moe", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q4_K_XL",
      "gguf": "Q35_Q4", "draft": {"mode": "dflash2", "model": "Q35_DRAFT", "tokens": 7, "policy": "adaptive"}},
     {"path": "B", "extension": "strycast_qwen35moe", "model": "Qwen3.6-35B-A3B", "quant": "UD-Q8_K_XL",

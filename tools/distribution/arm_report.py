@@ -25,6 +25,8 @@ def render(results):
              '|---|---|---|---|---|---|---|---|']
     for entry in entries:
         label = f"{entry['path']}: {entry['model']} {entry['quant']}"
+        if entry.get('variant'):
+            label += f", {entry['variant']}"
         if entry.get('extension'):
             label += f" (`{entry['extension']}` {entry.get('version', '')})".replace(' )', ')')
         kv = entry.get('kv_bytes_per_token')
