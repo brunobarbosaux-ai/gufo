@@ -27,6 +27,7 @@ jobs:
           python3 -m unittest discover -s tests/functional -p test_impact.py
           python3 -m unittest discover -s tests/functional -p test_report.py
           python3 -m unittest discover -s tests/functional -p test_devlab.py
+          python3 -m unittest discover -s tools/distribution -p 'test_*.py'
 
       - name: Compute compiler cache key
         id: ccache-key

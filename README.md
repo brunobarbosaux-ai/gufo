@@ -193,6 +193,11 @@ is also published as the
 [`nightly`](https://github.com/slimsami/strycast/releases/tag/nightly)
 pre-release.
 
+Each release also declares what it contains and what the nightly tested: the
+Gufo tag it carries, Strycast's patch on top, the extensions it certified for
+stock Gufo, and how much context each model fits in 96 and 128 GB
+([Strycast as a distribution](docs/internal/strycast-distribution.md)).
+
 The rest of this README is Gufo's.
 
 ## About Gufo

@@ -48,6 +48,12 @@ if [ -n "$tested" ] && [ "$(git rev-parse "$tested^{tree}")" = "$(git rev-parse 
   gh release download nightly --repo "$REPO" --dir "$work" \
     --pattern strycast-nightly-linux-x86_64.tar.gz --pattern SHA256SUMS
   (cd "$work" && sha256sum -c SHA256SUMS)
+  # The nightly's distribution checks for this tree, when it ran them
+  # (tools/distribution/README.md). Absent until the extension arm exists.
+  if gh release download nightly --repo "$REPO" --dir "$work" --pattern distribution-results.json 2>/dev/null; then
+    results=$(mktemp)
+    mv "$work/distribution-results.json" "$results"
+  fi
   tar -xzf "$work/strycast-nightly-linux-x86_64.tar.gz" -C "$work"
   mv "$work/strycast-nightly-linux-x86_64" "release/$name"
   revision=$tested
@@ -130,11 +136,17 @@ podman run --rm --userns=keep-id:uid=1000,gid=1000 \\
 EOF
 } > release/notes.md
 
+# The declared set and per-quant table, only when the nightly tested them.
+bash tools/distribution/release-section.sh "$tag" "$SHA" "${results:-}" release \
+  "https://github.com/$REPO/blob/$tag/docs/internal/strycast-distribution.md"
+assets=("release/$name.tar.gz" release/SHA256SUMS)
+[ -f release/distribution.json ] && assets+=(release/distribution.json)
+
 if [ "${PUBLISH:-true}" != true ]; then
   echo "Prepared $tag in ./release without publishing." | tee -a "$summary"
   exit 0
 fi
 gh release create "$tag" --repo "$REPO" --target "$SHA" --title "Strycast $tag" \
-  --notes-file release/notes.md "release/$name.tar.gz" release/SHA256SUMS
+  --notes-file release/notes.md "${assets[@]}"
 echo "tag=$tag" >> "$outputs"
 echo "Released [$tag](https://github.com/$REPO/releases/tag/$tag) from \`$SHA\`." | tee -a "$summary"

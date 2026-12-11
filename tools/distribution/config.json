@@ -1,0 +1,16 @@
+{
+  "registry": "https://raw.githubusercontent.com/gufo-org/gufo-extension/main/index.json",
+  "gufo_remote": "https://github.com/gufo-org/gufo.git",
+  "toolchain": "ROCm 10.1.0 / HIP Clang 24, pinned by flake.lock (nixpkgs-rocm10)",
+  "architectures": {
+    "bundle": ["gfx1151"],
+    "source_build": ["gfx1151", "gfx1150"]
+  },
+  "headroom_gib": 4,
+  "tiers": [
+    {"name": "96 GB", "budget_gib": 88, "confirmed": false,
+     "note": "pending confirmation on #97 from a 96 GB owner"},
+    {"name": "128 GB", "budget_gib": 120, "confirmed": true,
+     "note": "GPU-usable memory on Athena (128 GB Strix Halo)"}
+  ]
+}

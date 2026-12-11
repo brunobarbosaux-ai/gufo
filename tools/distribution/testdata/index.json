@@ -1,0 +1,86 @@
+{
+ "schema": 1,
+ "extensions": {
+  "strycast_qwen35moe": {
+   "source": "https://github.com/slimsami/strycast-qwen35moe-gufo-extension",
+   "maintainers": [
+    "@slimsami"
+   ],
+   "base_model": "Qwen3.6-35B-A3B",
+   "releases": [
+    {
+     "version": "0.4.0",
+     "api_version": ">= 0.3.76",
+     "digest": "sha256:b9465479110e43ab7f1e37eb5e4e4f534b969762301746381d81635dfd4f8a11",
+     "revision": "c1b890dad636daf810460b46c6d5def98a8fb5ee",
+     "platforms": [
+      "linux"
+     ]
+    },
+    {
+     "version": "0.3.0",
+     "api_version": ">= 0.3.67",
+     "digest": "sha256:5ae38f44864d0a05e7a1ebdc981202a3511a5ba15de682f126bf4a9cbcd8cb20",
+     "revision": "1569f4efe8a3dfe8f3fc0fb80e292a593aeb6d45",
+     "platforms": [
+      "linux"
+     ]
+    }
+   ]
+  },
+  "flash_next_iq": {
+   "source": "https://github.com/storm1er/flash-next-iq-gufo-extension",
+   "maintainers": [
+    "@storm1er"
+   ],
+   "base_model": "Qwen3.8 Flash-Next",
+   "releases": [
+    {
+     "version": "0.3.1",
+     "api_version": ">= 0.3.46",
+     "digest": "sha256:ca877f617dbd58adc41aa651bec28a1c98e65268c95759d99ca60abc68dc3de7",
+     "revision": "484f489d32f8090941ca1304506350afa8210fcf",
+     "platforms": [
+      "linux"
+     ]
+    },
+    {
+     "version": "0.3.0",
+     "api_version": ">= 0.3.46",
+     "digest": "sha256:c9f5754d5d05916423c796c3cac100a112b46e6d7442ecf610c69c239a2de451",
+     "revision": "5b8a44267f32f7580f791b040fe5ee8bde93a5dc",
+     "platforms": [
+      "linux"
+     ]
+    }
+   ]
+  },
+  "flint": {
+   "source": "https://github.com/brunobarbosaux-ai/flint-gufo-extension",
+   "maintainers": [
+    "@brunobarbosaux-ai"
+   ],
+   "base_model": "Flint 40B",
+   "releases": [
+    {
+     "version": "0.5.0",
+     "api_version": ">= 0.3.0",
+     "digest": "sha256:8508f149c1f80429cdf584c84737a38892bc6589ee1b4bd92f900ecf704ebac6",
+     "revision": "dcccec1bec9941973c6e6e0e66273b8db1953c89",
+     "platforms": [
+      "linux"
+     ]
+    },
+    {
+     "version": "0.4.0",
+     "api_version": ">= 0.3.0",
+     "digest": "sha256:3b8e9e867fe187bb7e6fa2a18c3d7a483c8c45d16afc4e9667e685653ff07557",
+     "revision": "cf9f7aa02991049647abe9487979681e8fd99e2b",
+     "platforms": [
+      "linux"
+     ]
+    }
+   ]
+  }
+ }
+}
