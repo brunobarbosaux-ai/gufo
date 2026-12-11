@@ -33,10 +33,8 @@ but AR and speculation need not share the same-seed sequence. See the
 `gufo serve llm --kv-cache q8_0` works for the 27B as for the 35B-A3B
 ([format and design](../qwen3.6-35b-a3b/README.md#8-bit-kv-cache)): the same
 writers and the same prefill kernels, which already took any head grouping.
-Only the matrix-core decode/verify kernel was written for eight query heads
-per KV head. For the 27B's six it runs five positions per block, 30 of its 32
-rows, the last two being padding no position owns. FP16 decoding of the 27B
-does not take that kernel and is unchanged.
+Decoding and verification in either format use the matrix-core kernel (see
+[decode attention](#decode-attention)).
 
 The 27B's 16 attention layers hold 4 KV heads each, so Q8 saves 3.75 GiB per
 session at context 131072 (7.5 GiB at 262144); measured on a 64K session,
@@ -58,8 +56,46 @@ Measured on a Radeon 890M (gfx1150), UD-Q4_K_XL, one session at 65536 (Nov
 AR decode on that machine falls to about 3 tok/s in either format after a few
 minutes of sustained load (f16 run after q8_0 showed the same fall), so
 compare AR speeds from runs that start cool. `qwen_attention_kv_q8_ops_test`
-covers both head shapes, including blocks of five positions and verification
-rows against single decoding.
+covers both head shapes, including blocks of two, five and eight positions
+and verification rows against single decoding.
+
+## Decode attention
+
+Decoding and DFlash2 verification use the matrix-core kernel
+(`attention_wmma_decode.hip`) in both cache formats. With six query heads per
+KV head a block holds 16, 32 or 48 query rows, the smallest that holds the
+step (two, five or eight positions), so a verification step of up to eight
+rows reads the cache once. A launch has at most 64 blocks (16 key partitions
+at four KV heads): more than fit on the GPU at once left a partial second
+round. A verification row stays byte-identical to the same position decoded
+alone, in any block size.
+
+One row costs what the scalar split-K kernel costs, which already reads the
+cache at full bandwidth; verification rows are almost free instead of each
+adding a pass. UD-Q4_K_XL on gfx1151, `gufo bench -p 2048 -n 128`, f16 cache,
+against the scalar route (Dec 10, 2026):
+
+| Depth | AR tg | DFlash2 tg | pp |
+| --- | --- | --- | --- |
+| 0 | 12.35 → 12.35 | 42.71 → 42.99 | 675 → 670 |
+| 4K | 12.21 → 12.22 | 33.86 → 34.24 | 642 → 639 |
+| 32K | 11.13 → 11.14 | 61.59 → 69.29 (+12.5%) | 512 → 511 |
+| 100K | 9.16 → 9.18 | 42.51 → 56.52 (+33.0%) | 346 → 343 |
+
+With `--kv-cache q8_0`, served, one request per depth (128 greedy tokens of a
+log-analysis answer; the 8-bit cache already took the matrix cores, so only
+the block count and the eight-position block change):
+
+| Depth | AR tg | DFlash2 tg | pp |
+| --- | --- | --- | --- |
+| 63 tokens | 12.31 → 12.34 | 29.84 → 29.95 | 194 → 194 |
+| 4K | 12.26 → 12.28 | 34.29 → 34.39 | 618 → 616 |
+| 36K | 11.54 → 11.44 | 28.53 → 28.63 | 571 → 572 |
+| 104K | 9.62 → 10.25 (+6.5%) | 23.52 → 25.86 (+10.0%) | 454 → 455 |
+
+Greedy answers to 8 served prompts are unchanged in AR and DFlash2, in both
+formats; logits move by rounding (chosen-token logprob 2.1e-5 mean, 7.7e-4
+max with f16; 3.6e-6 and 1.2e-3 with q8_0).
 
 ## Vision
 

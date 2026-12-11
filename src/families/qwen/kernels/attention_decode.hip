@@ -918,8 +918,8 @@ void LaunchAttention(const float* q, const float* k, const float* v,
   const std::size_t sequence_length = static_cast<std::size_t>(pos) + 1;
   const bool split_k_supported = detail::IsSplitKDecodeAttentionSupported(
       sequence_length, num_heads, num_kv_heads, head_dim);
-  // Eight query heads per KV head take the matrix-core route; the FP32
-  // reference cache keeps the scalar one.
+  // Six or eight query heads per KV head take the matrix-core route; the
+  // FP32 reference cache keeps the scalar one.
   if (split_k_supported && split_k_scratch != nullptr &&
       (k_cache == nullptr || v_cache == nullptr) &&
       LaunchQwenWmmaDecodeAttention(

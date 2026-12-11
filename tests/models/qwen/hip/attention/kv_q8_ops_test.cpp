@@ -427,18 +427,22 @@ int main() {
   if (device_status != gufo::test::kHipTestSuccess) {
     return device_status;
   }
-  // Qwen3.6-35B-A3B (four positions per decode block), then Qwen3.8 27B (five
-  // positions per block over six heads, two padding rows).
+  // Qwen3.6-35B-A3B (four positions per decode block), then Qwen3.8 27B (two,
+  // five or eight positions per block over six heads).
   for (const auto [heads, kv_heads] :
        {std::pair{16U, 2U}, std::pair{24U, 4U}}) {
     SetShape(heads, kv_heads);
     TestWriters();
     // Below the FP16 split-K threshold, one partition, many partitions, and
-    // rows on both sides of the 256-to-512 partition step.
+    // rows on both sides of the 256-to-512 partition step (4096 positions at
+    // four KV heads, 8192 at two).
     TestDecode(5, 3);
     TestDecode(140, 1);
     TestDecode(150, 4);
+    TestDecode(5000, 2);
+    TestDecode(5000, 7);
     TestDecode(5000, 8);
+    TestDecode(4094, 4);
     TestDecode(8190, 4);
     // One full block of positions and one past it, for either shape.
     TestDecode(700, 5);

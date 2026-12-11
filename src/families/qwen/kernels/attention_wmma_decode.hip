@@ -1,24 +1,27 @@
 // Decode and speculative-verification attention on the WMMA matrix cores for
-// eight query heads per KV head (Qwen3.6-35B-A3B: 16 query heads over two KV
-// heads, head_dim 256), and with the 8-bit cache also for six (Qwen3.8 27B: 24
-// query heads over four KV heads).
+// six or eight query heads per 256-wide KV head (Qwen3.8 27B: 24 query heads
+// over four KV heads; Qwen3.6-35B-A3B: 16 over two), over the FP16 or the
+// 8-bit cache.
 //
 // The scalar split-K kernel spends its time on per-position dot products and
 // lane reductions, not on reading the cache. Here a block takes one KV head
-// and one key partition and treats its eight query heads at up to eight
-// positions as a query tile of 16-row blocks: eight waves split the row
+// and one key partition and treats its query heads at several positions as a
+// query tile of 16-row blocks: eight waves split the row
 // blocks by parts of the head dimension, K is staged per 16-key tile and V
 // transposed in LDS, with the next tile prefetched into registers. Row j is
 // query head (G * kv_head + j % G) at position start_pos + j / G, for G query
-// heads per KV head. Six heads fill 30 of the 32 rows with five positions; the
-// last two rows are padding that no position owns.
+// heads per KV head. Eight heads use 32 rows (four positions). Six heads use
+// 16, 32 or 48 rows (two, five or eight positions), the smallest that holds
+// the step, so a verification step of up to eight positions reads the cache
+// once; rows past the last position are padding.
 //
-// A row's result depends on that row alone: its query, its causal limit and
-// the absolute key tiling. Partitions are fixed runs of keys chosen from the
-// last position, empty partitions contribute nothing, and the tile that holds
-// a row's own position is summed over that row's visible keys with scalar
-// FMAs, so a verification row and the same position decoded on its own get
-// the same bits.
+// A row's result depends on that row alone: its query, its causal limit and the
+// absolute key tiling. Every block size splits a score over the head dimension
+// the same way and reduces a row's softmax over the same lanes. Partitions are
+// fixed runs of keys chosen from the last position, empty partitions contribute
+// nothing, and the tile that holds a row's own position is summed over that
+// row's visible keys with scalar FMAs, so a verification row and the same
+// position decoded on its own get the same bits.
 //
 // With the 8-bit cache (kv_q8.hpp) a thread loads 16 int8 values and their
 // scale where it loaded 16 halves, and expands them to FP16 before the LDS
@@ -42,30 +45,34 @@ namespace gufo::hip {
 namespace {
 
 constexpr std::uint32_t kHeadDim = 256;
-#ifndef GUFO_WMMA_DECODE_POSITIONS
-#define GUFO_WMMA_DECODE_POSITIONS 4
-#endif
-// Rows of one block: eight heads at GUFO_WMMA_DECODE_POSITIONS positions.
-constexpr std::uint32_t kRows = 8 * GUFO_WMMA_DECODE_POSITIONS;
-constexpr std::uint32_t kRowBlocks = kRows / 16;
-// Eight waves: every row block's score tile is split over the head dimension.
-constexpr std::uint32_t kDimSplits = 8 / kRowBlocks;
+constexpr std::uint32_t kThreads = 256;
+constexpr std::uint32_t kWaves = kThreads / 32;
+// A score tile is the sum of four partial products over quarters of the head
+// dimension, added in order, for every block size.
+constexpr std::uint32_t kDimSplits = 4;
 constexpr std::uint32_t kKeys = 16;
 constexpr std::uint32_t kKSteps = kHeadDim / 16;
-constexpr std::uint32_t kKStepsPerWave = kKSteps / kDimSplits;
+constexpr std::uint32_t kKStepsPerSplit = kKSteps / kDimSplits;
 constexpr std::uint32_t kKStride = kHeadDim + 8;
 constexpr std::uint32_t kVtStride = kKeys + 8;
-constexpr std::uint32_t kSoftmaxLanes = 256 / kRows;
-constexpr std::uint32_t kKRegs = (kKeys * (kHeadDim / 8)) / 256;
-constexpr std::uint32_t kVRegs = (kKeys * kHeadDim) / (256 * 8);
+// Lanes reducing one row's softmax over a key tile, for every block size.
+constexpr std::uint32_t kSoftmaxLanes = 8;
+constexpr std::uint32_t kSoftmaxRowsPerPass = kThreads / kSoftmaxLanes;
+constexpr std::uint32_t kKRegs = (kKeys * (kHeadDim / 8)) / kThreads;
+constexpr std::uint32_t kVRegs = (kKeys * kHeadDim) / (kThreads * 8);
 constexpr std::uint32_t kMinPartition = 256;
-static_assert(kRowBlocks * kDimSplits == 8 && kKRegs == 2 && kVRegs == 2 &&
-              kKeys % kSoftmaxLanes == 0);
+// Blocks of one launch: more than fit on the GPU at once leave a partial
+// second round, which at 4 KV heads and 25 partitions cost 40%.
+constexpr std::uint32_t kMaxBlocks = 64;
+static_assert(kKRegs == 2 && kVRegs == 2 && kKeys % kSoftmaxLanes == 0);
 
-// Positions one block decodes for kGroup query heads per KV head.
+// Rows of a block for kGroup query heads per KV head and `positions`
+// positions: eight heads take 32 rows; six take the smallest of 16, 32 and 48
+// that holds the positions.
 template<std::uint32_t kGroup>
+constexpr std::uint32_t kMaxRows = kGroup == 8 ? 32 : 48;
+template<std::uint32_t kGroup, std::uint32_t kRows>
 constexpr std::uint32_t kPositions = kRows / kGroup;
-static_assert(kPositions<8> == GUFO_WMMA_DECODE_POSITIONS);
 
 using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
 using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
@@ -85,15 +92,18 @@ __device__ __forceinline__ v16h LoadFrag(const __half* p) {
 }
 
 // Keys per partition for a context of `length` positions: at least 256 and a
-// power of two times 256, at most 32 partitions. Fewer, longer partitions
-// stream the cache faster than many short ones: at 104k positions 26
-// partitions read it at 227 GB/s, 102 at 122 GB/s and 405 at 105 GB/s. Constant
-// over long runs of lengths, so the rows of one verification step normally
-// share it.
-std::uint32_t DecodePartition(std::size_t length) {
+// power of two times 256, with at most kMaxBlocks blocks over the KV heads (32
+// partitions at two KV heads, 16 at four). Fewer, longer partitions stream
+// the cache faster than many short ones: at 104k positions and two KV heads,
+// 26 partitions read it at 227 GB/s, 102 at 122 GB/s and 405 at 105 GB/s.
+// Constant over long runs of lengths, so the rows of one verification step
+// normally share it.
+std::uint32_t DecodePartition(std::size_t length, std::uint32_t num_kv_heads) {
+  const std::uint32_t max_splits =
+      std::min(detail::kSplitKDecodeAttentionMaxSplits,
+               std::max(1U, kMaxBlocks / num_kv_heads));
   std::uint32_t partition = kMinPartition;
-  while ((length + partition - 1) / partition >
-         detail::kSplitKDecodeAttentionMaxSplits)
+  while ((length + partition - 1) / partition > max_splits)
     partition *= 2;
   return partition;
 }
@@ -104,8 +114,8 @@ std::uint32_t DecodePartition(std::size_t length) {
 // unnormalized output in the split-K scratch layout that
 // QwenDecodeSplitKAttentionReduceKernel merges. k_layer and v_layer are one
 // layer of the FP16 cache, or of the 8-bit cache when kQ8.
-template<std::uint32_t kGroup, bool kQ8>
-__launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
+template<std::uint32_t kGroup, std::uint32_t kRows, bool kQ8>
+__launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
     const float* __restrict__ q, const void* __restrict__ k_layer,
     const void* __restrict__ v_layer, float* __restrict__ scratch,
     std::uint32_t start_pos, std::uint32_t positions, std::uint32_t partition,
@@ -125,7 +135,14 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
   const std::uint32_t visible_end = start_pos + positions;
   const std::uint32_t key_begin = split * partition;
   const std::uint32_t key_end = min(key_begin + partition, visible_end);
-  static_assert(kGroup >= 1 && kGroup <= kRows);
+  static_assert(kGroup >= 1 && kGroup <= kRows && kRows % 16 == 0);
+  constexpr std::uint32_t kRowBlocks = kRows / 16;
+  // Score tiles (row block, head-dimension quarter) and the ones each wave
+  // computes.
+  constexpr std::uint32_t kScoreTiles = kRowBlocks * kDimSplits;
+  constexpr std::uint32_t kTilesPerWave = (kScoreTiles + kWaves - 1) / kWaves;
+  constexpr std::uint32_t kSoftmaxPasses =
+      (kRows + kSoftmaxRowsPerPass - 1) / kSoftmaxRowsPerPass;
   // Padding rows past kGroup * kPositions get position kPositions, which no
   // launch reaches: they are never live.
   const auto row_position = [](std::uint32_t row) { return row / kGroup; };
@@ -141,37 +158,47 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
   __shared__ float row_scale[kRows];
   static_assert(kHeadDim * kVtStride >= kKeys * kKStride);
 
-  // Wave w computes the score tile of row block w % kRowBlocks over part
-  // w / kRowBlocks of the head dimension.
-  const std::uint32_t s_rb = wave % kRowBlocks;
-  const std::uint32_t s_kh = wave / kRowBlocks;
-
-  v16h q_frag[kKStepsPerWave];
-  {
-    const std::uint32_t row = s_rb * 16 + sub;
-    const bool live = row_position(row) < positions;
-    const float* q_row =
-        q + static_cast<std::size_t>(row_position(row)) * attn_width +
-        static_cast<std::size_t>(row_head(row)) * kHeadDim;
+  // Score tile t = wave + kWaves * i is row block t % kRowBlocks over
+  // head-dimension quarter t / kRowBlocks.
+  v16h q_frag[kTilesPerWave][kKStepsPerSplit];
 #pragma unroll
-    for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
-      const std::uint32_t d0 = (s_kh * kKStepsPerWave + ks) * 16;
+  for (std::uint32_t i = 0; i < kTilesPerWave; ++i) {
+    const std::uint32_t tile = wave + kWaves * i;
+    const std::uint32_t row = (tile % kRowBlocks) * 16 + sub;
+    const std::uint32_t quarter = tile / kRowBlocks;
+    const bool live = tile < kScoreTiles && row_position(row) < positions;
+    const float* q_row =
+        q + static_cast<std::size_t>(live ? row_position(row) : 0) *
+                attn_width +
+        static_cast<std::size_t>(live ? row_head(row) : 0) * kHeadDim;
+#pragma unroll
+    for (std::uint32_t ks = 0; ks < kKStepsPerSplit; ++ks) {
+      const std::uint32_t d0 = (quarter * kKStepsPerSplit + ks) * 16;
       const auto* qp = reinterpret_cast<const float4*>(q_row + d0);
 #pragma unroll
       for (std::uint32_t v = 0; v < 4; ++v) {
         const float4 f = live ? qp[v] : make_float4(0.0F, 0.0F, 0.0F, 0.0F);
-        q_frag[ks][(v * 4) + 0] = static_cast<_Float16>(f.x * attention_scale);
-        q_frag[ks][(v * 4) + 1] = static_cast<_Float16>(f.y * attention_scale);
-        q_frag[ks][(v * 4) + 2] = static_cast<_Float16>(f.z * attention_scale);
-        q_frag[ks][(v * 4) + 3] = static_cast<_Float16>(f.w * attention_scale);
+        q_frag[i][ks][(v * 4) + 0] =
+            static_cast<_Float16>(f.x * attention_scale);
+        q_frag[i][ks][(v * 4) + 1] =
+            static_cast<_Float16>(f.y * attention_scale);
+        q_frag[i][ks][(v * 4) + 2] =
+            static_cast<_Float16>(f.z * attention_scale);
+        q_frag[i][ks][(v * 4) + 3] =
+            static_cast<_Float16>(f.w * attention_scale);
       }
     }
   }
 
   // This wave owns dimension tiles `wave` and `wave + 8` of every row block.
   v8f o_acc[kRowBlocks][2] = {};
-  float running_max = -INFINITY;
-  float running_sum = 0.0F;
+  float running_max[kSoftmaxPasses];
+  float running_sum[kSoftmaxPasses];
+#pragma unroll
+  for (std::uint32_t pass = 0; pass < kSoftmaxPasses; ++pass) {
+    running_max[pass] = -INFINITY;
+    running_sum[pass] = 0.0F;
+  }
 
   const std::uint32_t v_key = lane % kKeys;
   const std::uint32_t v_slice = (tid / kKeys) * (kVRegs * 8);
@@ -262,22 +289,33 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
       load_v(next_start, v_pre);
     }
 
-    {
-      v8f s_acc = {};
 #pragma unroll
-      for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
-        const std::uint32_t d0 = (s_kh * kKStepsPerWave + ks) * 16;
-        s_acc = Wmma(q_frag[ks], LoadFrag(&kv_lds[sub * kKStride + d0]), s_acc);
+    for (std::uint32_t i = 0; i < kTilesPerWave; ++i) {
+      const std::uint32_t tile = wave + kWaves * i;
+      if (tile < kScoreTiles) {
+        const std::uint32_t quarter = tile / kRowBlocks;
+        v8f s_acc = {};
+#pragma unroll
+        for (std::uint32_t ks = 0; ks < kKStepsPerSplit; ++ks) {
+          const std::uint32_t d0 = (quarter * kKStepsPerSplit + ks) * 16;
+          s_acc = Wmma(q_frag[i][ks], LoadFrag(&kv_lds[sub * kKStride + d0]),
+                       s_acc);
+        }
+#pragma unroll
+        for (std::uint32_t r = 0; r < 8; ++r)
+          s_lds[quarter][tile % kRowBlocks][(2 * r) + half_id][sub] = s_acc[r];
       }
-#pragma unroll
-      for (std::uint32_t i = 0; i < 8; ++i)
-        s_lds[s_kh][s_rb][(2 * i) + half_id][sub] = s_acc[i];
     }
     __syncthreads();
 
-    // Online softmax: four threads per row, each over four keys.
-    {
-      const std::uint32_t rg = tid / kSoftmaxLanes;
+    // Online softmax: eight threads per row, each over two keys; rows past
+    // the first kSoftmaxRowsPerPass take a second pass.
+#pragma unroll
+    for (std::uint32_t pass = 0; pass < kSoftmaxPasses; ++pass) {
+      const std::uint32_t rg =
+          (pass * kSoftmaxRowsPerPass) + (tid / kSoftmaxLanes);
+      if (rg >= kRows)
+        break;
       const std::uint32_t seg = tid % kSoftmaxLanes;
       constexpr std::uint32_t kPerLane = kKeys / kSoftmaxLanes;
       const std::uint32_t rb = rg / 16;
@@ -301,7 +339,7 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
 #pragma unroll
       for (std::uint32_t off = 1; off < kSoftmaxLanes; off <<= 1)
         part_max = fmaxf(part_max, __shfl_xor(part_max, off));
-      const float prev_max = running_max;
+      const float prev_max = running_max[pass];
       const float next_max = fmaxf(prev_max, part_max);
       const float prior_scale =
           isfinite(prev_max) ? __expf(prev_max - next_max) : 0.0F;
@@ -315,8 +353,8 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
 #pragma unroll
       for (std::uint32_t off = 1; off < kSoftmaxLanes; off <<= 1)
         part_sum += __shfl_xor(part_sum, off);
-      running_max = next_max;
-      running_sum = (running_sum * prior_scale) + part_sum;
+      running_max[pass] = next_max;
+      running_sum[pass] = (running_sum[pass] * prior_scale) + part_sum;
       if (seg == 0)
         row_scale[rg] = prior_scale;
     }
@@ -405,9 +443,14 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
         v_cur[n] = v_pre[n];
     }
   }
-  if (tid % kSoftmaxLanes == 0) {
-    row_max[tid / kSoftmaxLanes] = running_max;
-    row_sum[tid / kSoftmaxLanes] = running_sum;
+#pragma unroll
+  for (std::uint32_t pass = 0; pass < kSoftmaxPasses; ++pass) {
+    const std::uint32_t rg =
+        (pass * kSoftmaxRowsPerPass) + (tid / kSoftmaxLanes);
+    if (rg < kRows && tid % kSoftmaxLanes == 0) {
+      row_max[rg] = running_max[pass];
+      row_sum[rg] = running_sum[pass];
+    }
   }
   __syncthreads();
 
@@ -445,6 +488,26 @@ __launch_bounds__(256, 2) __global__ void WmmaDecodeAttentionPartials(
 
 namespace {
 
+template<std::uint32_t kGroup, std::uint32_t kRows>
+void LaunchWmmaDecodeBlock(const float* q, const std::uint8_t* k,
+                           const std::uint8_t* v, float* scratch,
+                           std::uint32_t start_pos, std::uint32_t count,
+                           std::uint32_t partition, std::uint32_t splits,
+                           std::uint32_t num_heads, std::uint32_t num_kv_heads,
+                           hipStream_t stream, bool kv_q8) {
+  const dim3 grid(splits, num_kv_heads);
+  if (kv_q8)
+    WmmaDecodeAttentionPartials<kGroup, kRows, true>
+        <<<grid, kThreads, 0, stream>>>(q, k, v, scratch, start_pos, count,
+                                        partition, num_heads, num_kv_heads);
+  else
+    WmmaDecodeAttentionPartials<kGroup, kRows, false>
+        <<<grid, kThreads, 0, stream>>>(q, k, v, scratch, start_pos, count,
+                                        partition, num_heads, num_kv_heads);
+}
+
+// Launches blocks of the largest size over the positions, then the smallest
+// size that holds the rest.
 template<std::uint32_t kGroup>
 void LaunchWmmaDecodePartials(const float* q, const std::uint8_t* k,
                               const std::uint8_t* v, float* scratch,
@@ -454,23 +517,31 @@ void LaunchWmmaDecodePartials(const float* q, const std::uint8_t* k,
                               std::uint32_t num_kv_heads,
                               std::size_t row_scratch, hipStream_t stream,
                               bool kv_q8) {
+  constexpr std::uint32_t kMost = kPositions<kGroup, kMaxRows<kGroup>>;
   const std::size_t attn_width = static_cast<std::size_t>(num_heads) * kHeadDim;
-  for (std::size_t first = 0; first < positions; first += kPositions<kGroup>) {
+  for (std::size_t first = 0; first < positions; first += kMost) {
     const auto count = static_cast<std::uint32_t>(
-        std::min<std::size_t>(kPositions<kGroup>, positions - first));
-    const dim3 grid(splits, num_kv_heads);
-    if (kv_q8) {
-      WmmaDecodeAttentionPartials<kGroup, true><<<grid, 256, 0, stream>>>(
-          q + first * attn_width, k, v, scratch + first * row_scratch,
-          start_pos + static_cast<std::uint32_t>(first), count, partition,
-          num_heads, num_kv_heads);
-    } else if constexpr (kGroup == 8) {
-      // Only eight heads have an FP16 instantiation (see the launcher).
-      WmmaDecodeAttentionPartials<kGroup, false><<<grid, 256, 0, stream>>>(
-          q + first * attn_width, k, v, scratch + first * row_scratch,
-          start_pos + static_cast<std::uint32_t>(first), count, partition,
-          num_heads, num_kv_heads);
+        std::min<std::size_t>(kMost, positions - first));
+    const float* block_q = q + first * attn_width;
+    float* block_scratch = scratch + first * row_scratch;
+    const auto block_start = start_pos + static_cast<std::uint32_t>(first);
+    if constexpr (kGroup == 6) {
+      if (count <= kPositions<6, 16>) {
+        LaunchWmmaDecodeBlock<6, 16>(block_q, k, v, block_scratch, block_start,
+                                     count, partition, splits, num_heads,
+                                     num_kv_heads, stream, kv_q8);
+        continue;
+      }
+      if (count <= kPositions<6, 32>) {
+        LaunchWmmaDecodeBlock<6, 32>(block_q, k, v, block_scratch, block_start,
+                                     count, partition, splits, num_heads,
+                                     num_kv_heads, stream, kv_q8);
+        continue;
+      }
     }
+    LaunchWmmaDecodeBlock<kGroup, kMaxRows<kGroup>>(
+        block_q, k, v, block_scratch, block_start, count, partition, splits,
+        num_heads, num_kv_heads, stream, kv_q8);
   }
 }
 
@@ -484,19 +555,19 @@ bool LaunchQwenWmmaDecodeAttention(
     hipStream_t stream, std::span<float> scratch, bool kv_q8) {
   const std::size_t row_scratch =
       detail::DecodeAttentionScratchElements(num_heads, head_dim);
-  // Eight heads per KV head in both formats; six only with the 8-bit cache,
-  // so the FP16 27B keeps its scalar split-K route and its bits.
+  // Six or eight query heads per KV head, in both formats.
   const bool group8 = num_heads == 8 * num_kv_heads;
-  const bool group6 = kv_q8 && num_heads == 6 * num_kv_heads;
+  const bool group6 = num_heads == 6 * num_kv_heads;
   if (num_kv_heads == 0 || !(group8 || group6) || head_dim != kHeadDim ||
       k_cache_f16 == nullptr || v_cache_f16 == nullptr || positions == 0 ||
       scratch.size() / positions < row_scratch)
     return false;
   const std::size_t length = static_cast<std::size_t>(start_pos) + positions;
-  const std::uint32_t partition = DecodePartition(length);
+  const std::uint32_t partition = DecodePartition(length, num_kv_heads);
   // Every row must use the partitions it would use on its own: rows on both
   // sides of a partition-size step run one at a time.
-  if (DecodePartition(static_cast<std::size_t>(start_pos) + 1) != partition) {
+  if (DecodePartition(static_cast<std::size_t>(start_pos) + 1, num_kv_heads) !=
+      partition) {
     const std::size_t attn_width =
         static_cast<std::size_t>(num_heads) * kHeadDim;
     for (std::size_t row = 0; row < positions; ++row) {

@@ -1,6 +1,6 @@
 // Oracle test for the matrix-core decode and verification attention
-// (LaunchQwenWmmaDecodeAttention) on the Qwen3.6-35B-A3B head shape: sixteen
-// query heads over two 256-wide KV heads.
+// (LaunchQwenWmmaDecodeAttention) on both head shapes it takes: six query heads
+// per 256-wide KV head (Qwen3.8 27B: 24 over four) and eight (16 over two).
 //
 // Queries and probabilities are FP16 operands, so the result agrees with a
 // double-precision reference to FP16 precision, not exactly. What must hold
@@ -8,7 +8,8 @@
 // case also computes each row alone, with different values in the cache past
 // that row's position, as single-token decoding would see, and requires the
 // outputs to be byte-identical. Covered: one partition, many partitions,
-// one to eight rows, and rows on both sides of a partition-size step.
+// one to eleven rows (blocks of two, five or eight positions with six heads,
+// four with eight), and rows on both sides of a partition-size step.
 
 #include <algorithm>
 #include <cmath>
@@ -32,11 +33,12 @@
 
 namespace {
 
-constexpr std::uint32_t kHeads = 16;
-constexpr std::uint32_t kKvHeads = 2;
 constexpr std::uint32_t kHeadDim = 256;
-constexpr std::size_t kKvWidth = std::size_t{kKvHeads} * kHeadDim;
-constexpr std::size_t kAttnWidth = std::size_t{kHeads} * kHeadDim;
+
+struct Shape {
+  std::uint32_t heads;
+  std::uint32_t kv_heads;
+};
 
 class Rng {
 public:
@@ -58,77 +60,84 @@ void Fail(const char* message) {
 
 // Runs `positions` rows starting at `start_pos` over a cache whose rows at or
 // past `valid_end` hold `filler` instead of their values.
-std::vector<float> Run(const std::vector<float>& q,
+std::vector<float> Run(const Shape& shape, const std::vector<float>& q,
                        const std::vector<float>& gate,
                        const std::vector<__half>& keys,
                        const std::vector<__half>& values, std::uint32_t context,
                        std::uint32_t start_pos, std::uint32_t positions,
                        std::uint32_t valid_end) {
+  const std::size_t kv_width = std::size_t{shape.kv_heads} * kHeadDim;
+  const std::size_t attn_width = std::size_t{shape.heads} * kHeadDim;
   auto k = keys;
   auto v = values;
-  for (std::size_t i = std::size_t{valid_end} * kKvWidth; i < k.size(); ++i) {
+  for (std::size_t i = std::size_t{valid_end} * kv_width; i < k.size(); ++i) {
     k[i] = __float2half(50.0F);
     v[i] = __float2half(-9.0F);
   }
   const std::size_t row_scratch =
-      gufo::hip::detail::DecodeAttentionScratchElements(kHeads, kHeadDim);
+      gufo::hip::detail::DecodeAttentionScratchElements(shape.heads, kHeadDim);
   gufo::test::DeviceBuffer<__half> d_k(k.size()), d_v(v.size());
-  gufo::test::DeviceBuffer<float> d_q(positions * kAttnWidth),
-      d_gate(positions * kAttnWidth), d_out(positions * kAttnWidth),
+  gufo::test::DeviceBuffer<float> d_q(positions * attn_width),
+      d_gate(positions * attn_width), d_out(positions * attn_width),
       d_scratch(positions * row_scratch);
   HIP_CHECK(hipMemcpy(d_k.data(), k.data(), k.size() * sizeof(__half),
                       hipMemcpyHostToDevice));
   HIP_CHECK(hipMemcpy(d_v.data(), v.data(), v.size() * sizeof(__half),
                       hipMemcpyHostToDevice));
   HIP_CHECK(hipMemcpy(d_q.data(), q.data(),
-                      positions * kAttnWidth * sizeof(float),
+                      positions * attn_width * sizeof(float),
                       hipMemcpyHostToDevice));
   HIP_CHECK(hipMemcpy(d_gate.data(), gate.data(),
-                      positions * kAttnWidth * sizeof(float),
+                      positions * attn_width * sizeof(float),
                       hipMemcpyHostToDevice));
   if (!gufo::hip::LaunchQwenWmmaDecodeAttention(
           d_q.data(), d_gate.data(), d_k.data(), d_v.data(), d_out.data(), 0,
-          start_pos, positions, context, kHeads, kKvHeads, kHeadDim, nullptr,
-          {d_scratch.data(), positions * row_scratch}))
+          start_pos, positions, context, shape.heads, shape.kv_heads, kHeadDim,
+          nullptr, {d_scratch.data(), positions * row_scratch}))
     Fail("the matrix-core decode attention rejected a supported shape");
-  std::vector<float> out(positions * kAttnWidth);
+  std::vector<float> out(positions * attn_width);
   HIP_CHECK(hipMemcpy(out.data(), d_out.data(), out.size() * sizeof(float),
                       hipMemcpyDeviceToHost));
   return out;
 }
 
-void RunCase(std::uint32_t start_pos, std::uint32_t positions) {
+void RunCase(const Shape& shape, std::uint32_t start_pos,
+             std::uint32_t positions) {
+  const std::uint32_t heads = shape.heads;
+  const std::uint32_t kv_heads = shape.kv_heads;
+  const std::size_t kv_width = std::size_t{kv_heads} * kHeadDim;
+  const std::size_t attn_width = std::size_t{heads} * kHeadDim;
   const std::uint32_t context = start_pos + positions + 32;
   Rng rng(start_pos * 31U + positions);
-  std::vector<__half> keys(std::size_t{context} * kKvWidth),
-      values(std::size_t{context} * kKvWidth);
+  std::vector<__half> keys(std::size_t{context} * kv_width),
+      values(std::size_t{context} * kv_width);
   for (auto& x : keys)
     x = __float2half(rng.Uniform(-1.0F, 1.0F));
   for (auto& x : values)
     x = __float2half(rng.Uniform(-1.0F, 1.0F));
-  std::vector<float> q(positions * kAttnWidth), gate(positions * kAttnWidth);
+  std::vector<float> q(positions * attn_width), gate(positions * attn_width);
   for (auto& x : q)
     x = rng.Uniform(-3.0F, 3.0F);
   for (auto& x : gate)
     x = rng.Uniform(-2.0F, 2.0F);
 
-  const auto batched = Run(q, gate, keys, values, context, start_pos, positions,
-                           start_pos + positions);
+  const auto batched = Run(shape, q, gate, keys, values, context, start_pos,
+                           positions, start_pos + positions);
 
   double max_error = 0.0;
   double magnitude = 0.0;
   for (std::uint32_t row = 0; row < positions; ++row) {
     const std::uint32_t pos = start_pos + row;
-    for (std::uint32_t head = 0; head < kHeads; ++head) {
-      const std::uint32_t kv_head = head / (kHeads / kKvHeads);
-      const float* qh = &q[row * kAttnWidth + head * kHeadDim];
+    for (std::uint32_t head = 0; head < heads; ++head) {
+      const std::uint32_t kv_head = head / (heads / kv_heads);
+      const float* qh = &q[row * attn_width + head * kHeadDim];
       std::vector<double> scores(pos + 1);
       double max_score = -INFINITY;
       for (std::uint32_t key = 0; key <= pos; ++key) {
         double dot = 0.0;
         for (std::uint32_t d = 0; d < kHeadDim; ++d)
           dot += static_cast<double>(qh[d]) *
-                 __half2float(keys[key * kKvWidth + kv_head * kHeadDim + d]);
+                 __half2float(keys[key * kv_width + kv_head * kHeadDim + d]);
         scores[key] = dot / 16.0;
         max_score = std::max(max_score, scores[key]);
       }
@@ -139,8 +148,8 @@ void RunCase(std::uint32_t start_pos, std::uint32_t positions) {
         double acc = 0.0;
         for (std::uint32_t key = 0; key <= pos; ++key)
           acc += scores[key] *
-                 __half2float(values[key * kKvWidth + kv_head * kHeadDim + d]);
-        const std::size_t at = row * kAttnWidth + head * kHeadDim + d;
+                 __half2float(values[key * kv_width + kv_head * kHeadDim + d]);
+        const std::size_t at = row * attn_width + head * kHeadDim + d;
         const double want = acc / sum / (1.0 + std::exp(-gate[at]));
         max_error = std::max(max_error, std::fabs(want - batched[at]));
         magnitude = std::max(magnitude, std::fabs(want));
@@ -151,18 +160,19 @@ void RunCase(std::uint32_t start_pos, std::uint32_t positions) {
     Fail("the matrix-core decode attention is far from the reference");
 
   for (std::uint32_t row = 0; row < positions; ++row) {
-    const std::vector<float> q_row(q.begin() + row * kAttnWidth,
-                                   q.begin() + (row + 1) * kAttnWidth);
-    const std::vector<float> gate_row(gate.begin() + row * kAttnWidth,
-                                      gate.begin() + (row + 1) * kAttnWidth);
-    const auto alone = Run(q_row, gate_row, keys, values, context,
+    const std::vector<float> q_row(q.begin() + row * attn_width,
+                                   q.begin() + (row + 1) * attn_width);
+    const std::vector<float> gate_row(gate.begin() + row * attn_width,
+                                      gate.begin() + (row + 1) * attn_width);
+    const auto alone = Run(shape, q_row, gate_row, keys, values, context,
                            start_pos + row, 1, start_pos + row + 1);
-    if (std::memcmp(alone.data(), &batched[row * kAttnWidth],
-                    kAttnWidth * sizeof(float)) != 0)
+    if (std::memcmp(alone.data(), &batched[row * attn_width],
+                    attn_width * sizeof(float)) != 0)
       Fail("a verification row differs from the same position decoded alone");
   }
-  std::cout << "WMMA decode attention start " << start_pos << " rows "
-            << positions << ": max error " << max_error << " of " << magnitude
+  std::cout << "WMMA decode attention " << heads << "/" << kv_heads
+            << " heads, start " << start_pos << " rows " << positions
+            << ": max error " << max_error << " of " << magnitude
             << ", rows identical alone\n";
 }
 
@@ -177,16 +187,25 @@ int main() {
   if (device_status != gufo::test::kHipTestSuccess) {
     return device_status;
   }
-  // One partition, a tile boundary inside the rows.
-  RunCase(140, 1);
-  RunCase(150, 3);
-  // Many partitions.
-  RunCase(5000, 1);
-  RunCase(5000, 8);
-  RunCase(20000, 3);
-  // Rows on both sides of the 256-to-512 partition step.
-  RunCase(8190, 4);
-  std::cout << "Qwen WMMA decode attention ops test passed on gfx1151.\n";
+  for (const Shape shape : {Shape{24, 4}, Shape{16, 2}}) {
+    // One partition, a tile boundary inside the rows.
+    RunCase(shape, 140, 1);
+    RunCase(shape, 150, 3);
+    // Many partitions. Six heads take blocks of two, five and eight
+    // positions (eleven rows: eight, then three); eight heads take four.
+    RunCase(shape, 5000, 1);
+    RunCase(shape, 5000, 2);
+    RunCase(shape, 5000, 5);
+    RunCase(shape, 5000, 7);
+    RunCase(shape, 5000, 8);
+    RunCase(shape, 5000, 11);
+    RunCase(shape, 20000, 3);
+    // Rows on both sides of the 256-to-512 partition step: at 4096 positions
+    // with four KV heads, at 8192 with two.
+    RunCase(shape, 4094, 4);
+    RunCase(shape, 8190, 4);
+  }
+  std::cout << "Qwen WMMA decode attention ops test passed.\n";
 #endif
   return 0;
 }
