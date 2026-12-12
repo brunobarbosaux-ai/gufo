@@ -48,9 +48,13 @@ in [#12](https://github.com/slimsami/strycast/pull/12), formerly
 Qwen3.6 35B-A3B also runs on stock Gufo as the `strycast_qwen35moe` extension
 (`gufo extension install strycast_qwen35moe`), generated from this tree
 ([details](tools/extension/qwen35moe/README.md)). Strycast also adds an 8-bit
-KV cache (`--kv-cache q8_0`) to the 35B-A3B and to Gufo's Qwen3.8 27B
+KV cache (`--kv-cache q8_0`) to the 35B-A3B, to Gufo's Qwen3.8 27B
 ([notes](docs/internal/models/qwen3.8-27b/README.md#8-bit-kv-cache)), which
-holds 34 instead of 64 KiB per token on the 27B. Gufo doesn't plan an 8-bit
+holds 34 instead of 64 KiB per token, and to Qwen3.8 Flash-Next and Qwen4
+35B-A3B ([#130](https://github.com/slimsami/strycast/pull/130), by
+[@doctorjei](https://github.com/doctorjei)). On Flash-Next it takes the KV
+cache from 25 to 13 KiB per token, passes the same G4/G5 gates as f16, and
+costs about 1% of prefill and nothing on decode. Gufo doesn't plan an 8-bit
 KV cache for now, so it stays here.
 
 ### Strix Point (gfx1150)
