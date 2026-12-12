@@ -7,7 +7,8 @@ records, in the schema tools/distribution/README.md describes:
 
 - load memory at two contexts, hence KV bytes per token, and the peak memory
   while serving a 32K-token request (the transient working memory that
-  table.py adds on top of weights and KV);
+  table.py adds on top of weights and KV), with the entry's draft model
+  loaded when it has one;
 - a greedy known-answer smoke set;
 - whether greedy output with the draft (MTP or DFlash2) equals plain decoding;
 - the G4/G5 gates against a captured llama.cpp arm, when the host has one;
@@ -361,43 +362,68 @@ def decide(entry):
 
 # ---------------------------------------------------------------- one entry
 
+def footprint(serve, contexts, with_draft, name, run):
+    """Load memory at the two contexts, and the peak while `run(server)` works on the larger one.
+
+    Returns the memory fields and what `run` returned. Both loads and the peak
+    use the same configuration, so a draft entry's figures include its drafter.
+    """
+    small, large = contexts
+    idle = settled_used()
+    with serve(small, with_draft, f'{name}-small'):
+        load_small = settled_used() - idle
+    idle = settled_used()
+    with PeakSampler() as sampler, serve(large, with_draft, f'{name}-large') as server:
+        load_large = settled_used() - idle
+        result = run(server)
+    memory = {
+        'load_gib': round(load_small / GIB, 2),
+        'load_context': small,
+        'kv_bytes_per_token': max(0, round((load_large - load_small) / (large - small))),
+        'peak_gib': round((sampler.peak - idle) / GIB, 2),
+        'peak_context': large,
+    }
+    return memory, result
+
+
 def measure(spec, command, env, contexts, depths, oracle_dir, work):
-    """Every measurement for one entry; raises ServeError when a server cannot load or answer."""
+    """Every measurement for one entry; raises ServeError when a server cannot load or answer.
+
+    The memory fields describe the entry as declared: with its draft model
+    loaded when it has one (`memory_ar` then keeps the plain-decoding figures).
+    """
     entry = {}
     gguf, draft = spec['gguf_path'], spec.get('draft_spec')
     entry['file_gib'] = file_gib(gguf)
     entry['native_context'] = native_context(gguf)
-    small, large = contexts
     serve = lambda context, with_draft, name: Server(  # noqa: E731
         [*command, {'gguf': gguf, 'context': context, 'draft': draft if with_draft else None}],
         env, work / f'{name}.log')
 
-    idle = settled_used()
-    with serve(small, False, 'ar-small'):
-        load_small = settled_used() - idle
-    entry['load_gib'] = round(load_small / GIB, 2)
-    entry['load_context'] = small
-
-    idle = settled_used()
-    with PeakSampler() as sampler, serve(large, False, 'ar-large') as server:
-        load_large = settled_used() - idle
-        entry['smoke'], answers = smoke(server)
+    def plain(server):
+        checked, answers = smoke(server)
         rows, outputs = speed(server, depths)
         answers.update(outputs)
-        entry['gates'], gate_note = gates(server, oracle_dir, work)
-    entry['kv_bytes_per_token'] = max(0, round((load_large - load_small) / (large - small)))
-    entry['peak_gib'] = round((sampler.peak - idle) / GIB, 2)
-    entry['peak_context'] = large
+        verdicts, note = gates(server, oracle_dir, work)
+        return checked, answers, rows, verdicts, note
+
+    ar_memory, (entry['smoke'], answers, rows, entry['gates'], gate_note) = footprint(
+        serve, contexts, False, 'ar', plain)
     entry['speed'] = [{'depth': row['depth'], 'pp': row['pp'], 'tg_ar': row['tg']} for row in rows]
     (work / 'answers-ar.json').write_text(json.dumps(answers, indent=1, ensure_ascii=False))
     notes = [gate_note] if gate_note else []
 
     if draft:
-        entry['draft'] = draft['mode']
-        with serve(large, True, 'draft') as server:
+        def drafted(server):
             _, draft_answers = smoke(server)
             draft_rows, outputs = speed(server, depths)
             draft_answers.update(outputs)
+            return draft_answers, draft_rows
+
+        draft_memory, (draft_answers, draft_rows) = footprint(serve, contexts, True, 'draft', drafted)
+        entry.update(draft_memory)
+        entry['memory_ar'] = ar_memory
+        entry['draft'] = draft['mode']
         (work / 'answers-draft.json').write_text(json.dumps(draft_answers, indent=1, ensure_ascii=False))
         differing = sorted(key for key in answers if answers[key] != draft_answers.get(key))
         entry['draft_matches_ar'] = not differing
@@ -406,6 +432,7 @@ def measure(spec, command, env, contexts, depths, oracle_dir, work):
         for row, draft_row in zip(entry['speed'], draft_rows):
             row['tg_draft'] = draft_row['tg']
     else:
+        entry.update(ar_memory)
         entry['draft'] = None
         entry['draft_matches_ar'] = None
     if notes:

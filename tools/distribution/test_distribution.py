@@ -340,6 +340,76 @@ class ArmTest(unittest.TestCase):
         self.assertEqual(arm.entry_name(spec), 'A Qwen3.8-Flash-Next UD-IQ4_XS')
         self.assertEqual(table.model_label(spec), 'Qwen3.8-Flash-Next UD-IQ4_XS')
 
+    def test_draft_entry_memory_includes_the_drafter(self):
+        """A draft entry's memory fields come from loads with the draft model."""
+        gib = arm.GIB
+        # Fake GPU: idle 1 GiB; weights 20 GiB, plus 3 GiB of drafter; KV 1 KiB/token
+        # plain, 1.25 KiB/token with the drafter's cache; 2 GiB of working memory.
+        state = {'used': gib, 'loaded': None}
+
+        class FakeServer:
+            def __init__(self, command, env, log_path):
+                self.spec = command[-1]
+
+            def __enter__(self):
+                with_draft = self.spec['draft'] is not None
+                per_token = 1280 if with_draft else 1024
+                state['loaded'] = (gib + 20 * gib + (3 * gib if with_draft else 0)
+                                   + per_token * self.spec['context'])
+                state['used'] = state['loaded']
+                return self
+
+            def __exit__(self, *exc):
+                state['used'] = gib
+
+        class FakeSampler:
+            def __enter__(self):
+                self.peak = 0
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+        sampler_box = []
+
+        def sampler():
+            sampler_box.append(FakeSampler())
+            return sampler_box[-1]
+
+        def working(server):
+            sampler_box[-1].peak = state['loaded'] + 2 * gib
+
+        def smoke(server):
+            working(server)
+            return {'passed': 6, 'total': 6}, {'q': 'a'}
+
+        speed = lambda server, depths: ([{'depth': d, 'pp': 1.0, 'tg': 2.0} for d in depths], {})  # noqa: E731
+        saved = {name: getattr(arm, name) for name in
+                 ('Server', 'PeakSampler', 'settled_used', 'smoke', 'speed', 'gates', 'file_gib', 'native_context')}
+        try:
+            arm.Server, arm.PeakSampler = FakeServer, sampler
+            arm.settled_used = lambda samples=8: state['used']
+            arm.smoke, arm.speed = smoke, speed
+            arm.gates = lambda server, oracle, work: ({}, None)
+            arm.file_gib = lambda path: 20.0
+            arm.native_context = lambda path: 262144
+            with tempfile.TemporaryDirectory() as tmp:
+                spec = {'gguf_path': 'm.gguf', 'draft_spec': {'mode': 'mtp'}}
+                entry = arm.measure(spec, ['gufo'], {}, [16384, 65536], [0, 32768], None, Path(tmp))
+                plain = arm.measure({'gguf_path': 'm.gguf'}, ['gufo'], {}, [16384, 65536], [0, 32768], None,
+                                    Path(tmp))
+        finally:
+            for name, value in saved.items():
+                setattr(arm, name, value)
+        self.assertEqual(entry['kv_bytes_per_token'], 1280)
+        self.assertAlmostEqual(entry['load_gib'], round((23 * gib + 1280 * 16384) / gib, 2))
+        self.assertAlmostEqual(entry['peak_gib'], round((25 * gib + 1280 * 65536) / gib, 2))
+        self.assertEqual(entry['memory_ar']['kv_bytes_per_token'], 1024)
+        self.assertAlmostEqual(entry['memory_ar']['load_gib'], round((20 * gib + 1024 * 16384) / gib, 2))
+        self.assertTrue(entry['draft_matches_ar'])
+        self.assertEqual(plain['kv_bytes_per_token'], 1024)
+        self.assertNotIn('memory_ar', plain)
+
 
 if __name__ == '__main__':
     unittest.main()

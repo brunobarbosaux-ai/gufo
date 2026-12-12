@@ -171,7 +171,8 @@ def render(lock, doc=DOC):
         if nightly:
             out += [f"Measured by the nightly run `{nightly['run']}` on {nightly['host']}.", '']
         out += model_rows(lock)
-        out += ['', f"One session. Max context = largest context whose KV fits the tier's GPU memory budget "
+        out += ['', f"One session, with the draft model loaded where the row has one. Max context = largest context "
+                    "whose KV fits the tier's GPU memory budget "
                     "after the model's own memory and the working memory measured at the 32K-token request "
                     f"plus {lock.get('margin_gib', 0)} GiB ({lock['headroom_gib']} GiB in all where no peak was "
                     'measured); '

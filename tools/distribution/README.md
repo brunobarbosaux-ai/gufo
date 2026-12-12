@@ -40,8 +40,12 @@ For each entry of `arm.json` it serves the model on one session and:
    when the host has a captured llama.cpp arm for that file (`oracle` in
    `arm.json`, under the host's `DIST_ORACLE_DIR`); the highest memory use
    seen meanwhile, sampled every 250 ms, is `peak_gib`;
-3. serves the same with the draft (MTP or DFlash2) and compares every answer
-   with plain decoding byte for byte.
+3. for an entry with a draft (MTP or DFlash2), loads it again at both
+   contexts with the draft model, asks the same smoke and speed requests, and
+   compares every answer with plain decoding byte for byte. The memory fields
+   then come from these draft loads, so they include the drafter's weights and
+   cache: an entry is measured as it is declared and served. The plain-decoding
+   figures stay in `memory_ar`.
 
 Path A entries use the bundle under test. Path B entries use stock Gufo at
 the commit's tag, which `stock-gufo.sh` builds and installs once per tag
@@ -105,7 +109,8 @@ tested. Schema `strycast-distribution-results/1`:
   host don't record load memory or KV per token.
 - `version`, `digest`: the registry release the arm installed. A digest that
   isn't the registry's fails certification.
-- `load_gib`: GPU memory used after loading one session at `load_context`.
+- `load_gib`: GPU memory used after loading one session at `load_context`,
+  with the entry's draft model when it has one.
   `kv_bytes_per_token`: KV cost of one more token of context, measured (two
   loads at different contexts) or derived from the model's KV layout.
 - `peak_gib`, `peak_context`: the highest GPU memory use while a server at
@@ -113,6 +118,9 @@ tested. Schema `strycast-distribution-results/1`:
   weights and KV it is the working memory a request needs; `table.py` adds
   `margin_gib` (config.json) to it as the entry's headroom, and uses the fixed
   `headroom_gib` for entries without a peak.
+- `memory_ar`: draft entries only; `load_gib`, `load_context`,
+  `kv_bytes_per_token`, `peak_gib` and `peak_context` measured with plain
+  decoding (no draft model loaded).
 - `smoke`: served greedy known-answer set (one miss is tolerated). `draft_matches_ar`: greedy output
   with MTP or DFlash2 equals plain decoding; `null` when the model has no draft.
 - `gates`: G4/G5/G8 verdicts (`pass`/`fail`) against the committed envelope;
