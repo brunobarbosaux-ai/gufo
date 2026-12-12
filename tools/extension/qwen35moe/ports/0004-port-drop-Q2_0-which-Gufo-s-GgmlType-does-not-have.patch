@@ -1,0 +1,108 @@
+From 463872fadb83f8a660c88bc294c929aef60a2649 Mon Sep 17 00:00:00 2001
+From: Sami Slimani <slimsamister@gmail.com>
+Date: Fri, 11 Dec 2026 09:05:20 +0100
+Subject: [PATCH] port: drop Q2_0, which Gufo's GgmlType does not have
+
+Strycast's GgmlType gains kQ2_0 for the Flash-Next Dynamic 3.1 quants. The
+extension builds against Gufo's public GgmlType, which has no Q2_0, and the
+35B never uses it, so the copied Flash-Next code drops those cases.
+---
+ q35/family/hip_common/gemm_route.hpp                | 1 -
+ q35/family/qwen4exp_engine/rocm/executor_layers.cpp | 2 --
+ q35/family/qwen4exp_model/weights.cpp               | 4 +---
+ q35/family/qwen4exp_model/weights.hpp               | 4 ++--
+ q35/fnext/probe.cpp                                 | 2 +-
+ 5 files changed, 4 insertions(+), 9 deletions(-)
+
+diff --git a/q35/family/hip_common/gemm_route.hpp b/q35/family/hip_common/gemm_route.hpp
+index cee0820..a115d6e 100644
+--- a/q35/family/hip_common/gemm_route.hpp
++++ b/q35/family/hip_common/gemm_route.hpp
+@@ -101,7 +101,6 @@ struct QwenGemmFormatCapabilities {
+     case core::GgmlType::kIQ3_XXS:
+     case core::GgmlType::kIQ1_S:
+     case core::GgmlType::kIQ1_M:
+-    case core::GgmlType::kQ2_0:
+       return {.quantized = true};
+   }
+   return {};
+diff --git a/q35/family/qwen4exp_engine/rocm/executor_layers.cpp b/q35/family/qwen4exp_engine/rocm/executor_layers.cpp
+index 49e939e..96c08d6 100644
+--- a/q35/family/qwen4exp_engine/rocm/executor_layers.cpp
++++ b/q35/family/qwen4exp_engine/rocm/executor_layers.cpp
+@@ -1809,7 +1809,6 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
+           l.ffn_down_exps.type == GgmlType::kQ5_K ||
+           l.ffn_down_exps.type == GgmlType::kQ6_K ||
+           l.ffn_down_exps.type == GgmlType::kQ8_0 ||
+-          l.ffn_down_exps.type == GgmlType::kQ2_0 ||
+           l.ffn_down_exps.type == GgmlType::kQ5_0) &&
+          c.hidden_size % 256 == 0 && c.expert_ff % 64 == 0 &&
+          (l.ffn_down_exps.type != GgmlType::kQ6_K || c.expert_ff % 256 == 0);
+@@ -1887,7 +1886,6 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
+         : l.ffn_down_exps.type == GgmlType::kQ5_K   ? WeightType::kQ5_K
+         : l.ffn_down_exps.type == GgmlType::kQ6_K   ? WeightType::kQ6_K
+         : l.ffn_down_exps.type == GgmlType::kIQ4_NL ? WeightType::kIQ4_NL
+-        : l.ffn_down_exps.type == GgmlType::kQ2_0   ? WeightType::kQ2_0
+         : l.ffn_down_exps.type == GgmlType::kQ5_0   ? WeightType::kQ5_0
+                                                     : WeightType::kQ5_1;
+     // Prefill takes the gate/up map's 128-token tiles: each wave decodes its
+diff --git a/q35/family/qwen4exp_model/weights.cpp b/q35/family/qwen4exp_model/weights.cpp
+index a806b27..2ad8ac0 100644
+--- a/q35/family/qwen4exp_model/weights.cpp
++++ b/q35/family/qwen4exp_model/weights.cpp
+@@ -32,8 +32,6 @@ struct Format {
+       return {32, 18};
+     case GgmlType::kQ5_0:
+       return {32, 22};
+-    case GgmlType::kQ2_0:
+-      return {64, 18};
+     case GgmlType::kIQ2_S:
+       return {256, 82};
+     case GgmlType::kIQ3_XXS:
+@@ -187,7 +185,7 @@ struct Binder {
+     const auto experts = {
+         GgmlType::kQ4_K,  GgmlType::kQ5_K,    GgmlType::kQ6_K,
+         GgmlType::kQ5_1,  GgmlType::kQ5_0,    GgmlType::kQ8_0,
+-        GgmlType::kQ2_0,  GgmlType::kBF16,    GgmlType::kIQ2_S,
++        GgmlType::kBF16,    GgmlType::kIQ2_S,
+         GgmlType::kIQ3_S, GgmlType::kIQ3_XXS, GgmlType::kIQ4_XS,
+         GgmlType::kIQ4_NL};
+ 
+diff --git a/q35/family/qwen4exp_model/weights.hpp b/q35/family/qwen4exp_model/weights.hpp
+index c202914..5844487 100644
+--- a/q35/family/qwen4exp_model/weights.hpp
++++ b/q35/family/qwen4exp_model/weights.hpp
+@@ -26,7 +26,7 @@ namespace strycast::models::qwen4exp {
+           gate == GgmlType::kIQ2_S || gate == GgmlType::kIQ3_XXS) &&
+          up == gate &&
+          (down == GgmlType::kQ5_1 || down == GgmlType::kQ8_0 ||
+-          down == GgmlType::kIQ4_NL || down == GgmlType::kQ2_0 ||
++          down == GgmlType::kIQ4_NL ||
+           down == GgmlType::kQ5_0);
+ }
+ 
+@@ -34,7 +34,7 @@ namespace strycast::models::qwen4exp {
+ [[nodiscard]] inline bool IsIqExpert(core::GgmlType type) {
+   return type == core::GgmlType::kIQ3_S || type == core::GgmlType::kIQ4_NL ||
+          type == core::GgmlType::kIQ4_XS || type == core::GgmlType::kIQ2_S ||
+-         type == core::GgmlType::kIQ3_XXS || type == core::GgmlType::kQ2_0 ||
++         type == core::GgmlType::kIQ3_XXS ||
+          type == core::GgmlType::kQ5_0;
+ }
+ 
+diff --git a/q35/fnext/probe.cpp b/q35/fnext/probe.cpp
+index da26b1e..8d0b6cb 100644
+--- a/q35/fnext/probe.cpp
++++ b/q35/fnext/probe.cpp
+@@ -40,7 +40,7 @@ bool ProbeFlashNextGguf(const core::GgufReader& reader) {
+   static constexpr std::array<core::GgmlType, 12> kExpertFormats = {
+       core::GgmlType::kQ4_K,  core::GgmlType::kQ5_K,   core::GgmlType::kQ6_K,
+       core::GgmlType::kQ5_1,  core::GgmlType::kQ5_0,   core::GgmlType::kQ8_0,
+-      core::GgmlType::kQ2_0,  core::GgmlType::kIQ2_S,  core::GgmlType::kIQ3_XXS,
++      core::GgmlType::kIQ2_S,  core::GgmlType::kIQ3_XXS,
+       core::GgmlType::kIQ3_S, core::GgmlType::kIQ4_XS, core::GgmlType::kIQ4_NL};
+   // Gate, up and down formats of the layers present, for the IQ layout rule.
+   // Nothing is sized from block_count, which a corrupt file can inflate.
+-- 
+2.43.0
+

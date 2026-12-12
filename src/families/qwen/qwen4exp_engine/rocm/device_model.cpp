@@ -358,6 +358,35 @@ struct Uploader {
           }
           continue;
         }
+        if (t.type == core::GgmlType::kIQ4_XS) {
+          // Strycast: UD-IQ4_XS (Dynamic 3.1) stores the token embedding as
+          // IQ4_XS. A 136-byte superblock holds an F16 d, the two high bits
+          // and four low bits of eight 6-bit sub-scales, then per K32 block
+          // 16 bytes of nibble pairs as in IQ4_NL. Each K32 block becomes a
+          // Q8_0 block with scale d * (ls - 32) and the IQ4_NL code book's
+          // int8 values; only that F16 scale product can round.
+          for (std::size_t b = 0; b < blocks_per_row; ++b) {
+            const std::uint8_t* q = in + (b / 8) * 136;
+            const std::size_t ib = b % 8;
+            std::uint16_t high = 0;
+            std::memcpy(&high, q + 2, 2);
+            const int ls = ((q[4 + ib / 2] >> (4 * (ib % 2))) & 0x0F) |
+                           (((high >> (2 * ib)) & 3) << 4);
+            _Float16 d16;
+            std::memcpy(&d16, q, 2);
+            const auto scale = static_cast<_Float16>(
+                static_cast<float>(d16) * static_cast<float>(ls - 32));
+            std::uint8_t* o = out + b * kBlockBytes;
+            std::memcpy(o, &scale, 2);
+            auto* qs = reinterpret_cast<std::int8_t*>(o + 2);
+            const std::uint8_t* codes = q + 8 + 16 * ib;
+            for (std::size_t j = 0; j < 16; ++j) {
+              qs[j] = quant::kValuesIq4Nl[codes[j] & 0x0F];
+              qs[j + 16] = quant::kValuesIq4Nl[codes[j] >> 4];
+            }
+          }
+          continue;
+        }
         if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
         } else if (t.type == core::GgmlType::kBF16) {
@@ -397,7 +426,8 @@ struct Uploader {
     }
   }
 
-  /// A tensor in a format the kernels do not decode (IQ4_NL token embedding,
+  /// A tensor in a format the kernels do not decode (IQ4_NL or IQ4_XS token
+  /// embedding,
   /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
   /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
@@ -408,7 +438,8 @@ struct Uploader {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
-    if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
+    if (t.type != core::GgmlType::kIQ4_NL &&
+        t.type != core::GgmlType::kIQ4_XS && t.type != core::GgmlType::kQ6_K &&
         t.type != core::GgmlType::kQ5_K &&
         !(bf16 && t.type == core::GgmlType::kBF16 && t.cols % 32 == 0)) {
       return Copy(t);
