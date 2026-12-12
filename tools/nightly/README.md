@@ -126,6 +126,7 @@ picks some of `gpu_tests`, `functional`, `benchmarks` and `distribution`.
 | `FUNCTIONAL_ASSETS` | JSON mapping each `tests/functional/devlab.json` asset to its directory |
 | `FLASH_NEXT_IQ4XS_GGUF` | Flash-Next UD-IQ4_XS (first shard), for the distribution arm |
 | `FLASH_NEXT_DFLASH` | Flash-Next DFlash2 drafter (`Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf`), for the distribution arm |
+| `FLASH_NEXT_D31_IQ4XS_GGUF` | Flash-Next Unsloth Dynamic 3.1 UD-IQ4_XS (revision `d9620119`), first shard, for the distribution arm |
 | `DIST_ORACLE_DIR` | Captured llama.cpp arms for the distribution arm's gates, one directory per `oracle` of `tools/distribution/arm.json` |
 | `DIST_STOCK_ROOT` | Optional: where stock Gufo is built per tag (default `~/strycast-nightly/stock`) |
 

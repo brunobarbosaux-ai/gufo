@@ -196,6 +196,8 @@ class Server:
         args = ['serve', '--host', '127.0.0.1', '--port', str(self.port), '--sessions', '1', 'llm',
                 '--model', spec['gguf'], '--context', str(spec['context']),
                 '--served-model-name', SERVED_NAME]
+        if spec.get('kv'):
+            args += ['--kv-cache', spec['kv']]
         # Thinking stays at the model's default: the gates' oracle arms were
         # captured that way. Smoke and speed requests turn it off themselves.
         draft = spec.get('draft')
@@ -397,7 +399,8 @@ def measure(spec, command, env, contexts, depths, oracle_dir, work):
     entry['file_gib'] = file_gib(gguf)
     entry['native_context'] = native_context(gguf)
     serve = lambda context, with_draft, name: Server(  # noqa: E731
-        [*command, {'gguf': gguf, 'context': context, 'draft': draft if with_draft else None}],
+        [*command, {'gguf': gguf, 'context': context, 'kv': spec.get('kv'),
+                    'draft': draft if with_draft else None}],
         env, work / f'{name}.log')
 
     def plain(server):
@@ -618,7 +621,7 @@ def main():
     for number, spec in enumerate(entries, 1):
         label = entry_name(spec) + \
             (f" ({spec['extension']})" if spec.get('extension') else '')
-        entry = {key: spec[key] for key in ('path', 'model', 'quant', 'variant') if key in spec}
+        entry = {key: spec[key] for key in ('path', 'model', 'quant', 'variant', 'kv') if key in spec}
         entry['arch'] = 'gfx1151'
         if spec.get('extension'):
             entry['extension'] = spec['extension']

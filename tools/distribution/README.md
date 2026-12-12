@@ -105,6 +105,9 @@ tested. Schema `strycast-distribution-results/1`:
 - `path`: `A` for the Strycast build, `B` for stock Gufo plus `extension`.
 - `variant`: optional, set when one model and quant has several entries, such
   as the same quant with MTP and with DFlash2. It is shown after the quant.
+- `kv`: optional KV cache type the entry serves with (`--kv-cache`, e.g.
+  `q8_0`), on both the plain and the draft servers; absent means the default
+  f16. Set in `arm.json` and copied to the result.
   Path A rows come from this file too: the nightly benchmark artifacts on the
   host don't record load memory or KV per token.
 - `version`, `digest`: the registry release the arm installed. A digest that

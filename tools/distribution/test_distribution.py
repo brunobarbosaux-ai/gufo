@@ -310,6 +310,11 @@ class ArmTest(unittest.TestCase):
                       command)
         mtp = arm.Server(['gufo', {'gguf': 'm.gguf', 'context': 1, 'draft': {'mode': 'mtp'}}], {}, '/dev/null')
         self.assertTrue(' '.join(mtp.command).endswith('--speculative mtp'))
+        q8 = arm.Server(['gufo', {'gguf': 'm.gguf', 'context': 1, 'kv': 'q8_0', 'draft': {'mode': 'mtp'}}], {},
+                        '/dev/null')
+        self.assertIn('--served-model-name ' + arm.SERVED_NAME + ' --kv-cache q8_0 --speculative mtp',
+                      ' '.join(q8.command))
+        self.assertNotIn('--kv-cache', command)
 
     def test_install_helpers(self):
         self.assertEqual(arm.bare_digest('sha256:ab12'), 'ab12')
