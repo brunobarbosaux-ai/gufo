@@ -19,4 +19,10 @@ namespace gufo::models::qwen4exp::rocm::testing {
 [[nodiscard]] std::size_t RopeSinCosMismatches(const float* values,
                                                std::size_t count);
 
+/// Quantizes `blocks` blocks of 32 values with the q8_0 K/V cache rule
+/// (rocm/kv_q8.hip.hpp) on the device: 32 codes and one f16 scale (as bits)
+/// per block.
+void KvQ8Quantize(const float* values, std::size_t blocks, std::int8_t* codes,
+                  std::uint16_t* scales);
+
 }  // namespace gufo::models::qwen4exp::rocm::testing

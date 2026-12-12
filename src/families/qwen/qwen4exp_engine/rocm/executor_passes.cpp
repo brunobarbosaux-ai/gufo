@@ -1193,6 +1193,11 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
 
 constexpr std::array<char, 8> kSnapshotMagic{'Q', 'F', 'N', 'S',
                                              'N', 'A', 'P', '6'};
+/// The same layout from a q8_0 KV session (KvCacheType::kQ8_0): each K and
+/// V section is its int8 codes followed by its f16 scales (one per 32
+/// values). A distinct magic keeps f16 and q8_0 snapshots apart.
+constexpr std::array<char, 8> kSnapshotMagicQ8{'Q', 'F', 'N', 'S',
+                                               'Q', '8', 'K', '6'};
 
 /// Fixed header ahead of the section bytes. It carries every geometry
 /// value the section sizes derive from, so a payload of another artifact
@@ -1231,9 +1236,10 @@ static_assert(offsetof(SnapshotHeader, payload_bytes) == 104);
 namespace {
 
 SnapshotHeader MakeSnapshotHeader(const Config& c, const MixerHeads& heads,
-                                  bool has_mtp, const Session& session) {
+                                  bool has_mtp, const Session& session,
+                                  KvCacheType kv_type) {
   SnapshotHeader h{};
-  h.magic = kSnapshotMagic;
+  h.magic = kv_type == KvCacheType::kQ8_0 ? kSnapshotMagicQ8 : kSnapshotMagic;
   h.num_layers = c.num_layers;
   h.full_attention_interval = c.full_attention_interval;
   h.conv_elems = (c.ssm_conv_kernel - 1) * heads.SsmConvChannels();
@@ -1316,8 +1322,19 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
               std::uint64_t{h.ple_elems} * sizeof(float), "PLE history")) {
     return 0;
   }
-  const std::uint64_t kv_bytes =
-      std::uint64_t{h.position} * h.kv_row * sizeof(__half);
+  const bool q8 = h.magic == kSnapshotMagicQ8;
+  // f16 rows, or q8_0 codes (one byte per value) then f16 scales.
+  const std::uint64_t kv_row_bytes =
+      q8 ? std::uint64_t{h.kv_row} : std::uint64_t{h.kv_row} * sizeof(__half);
+  const std::uint64_t kv_scale_row_bytes =
+      q8 ? std::uint64_t{h.kv_row} / 32 * sizeof(__half) : 0;
+  const auto kv = [&](void* rows, void* scales, std::uint32_t positions,
+                      const char* what, const char* scale_what, bool draft) {
+    return region(rows, std::uint64_t{positions} * kv_row_bytes, what,
+                  kv_row_bytes, draft) &&
+           region(scales, std::uint64_t{positions} * kv_scale_row_bytes,
+                  scale_what, kv_scale_row_bytes, draft);
+  };
   const std::uint64_t index_row_bytes =
       std::uint64_t{h.indexer_head_dim} * sizeof(float);
   const std::uint32_t index_begin = h.blocks * h.compress_ratio;
@@ -1327,10 +1344,16 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
   for (std::uint32_t il = 0; il < h.num_layers; ++il) {
     if (((il + 1) % h.full_attention_interval) == 0) {
       const auto* at = attention(il);
-      if (!region(at != nullptr ? at->k_cache : nullptr, kv_bytes, "K cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half)) ||
-          !region(at != nullptr ? at->v_cache : nullptr, kv_bytes, "V cache",
-                  std::uint64_t{h.kv_row} * sizeof(__half))) {
+      void* k = nullptr;
+      void* v = nullptr;
+      if (at != nullptr) {
+        k = q8 ? static_cast<void*>(at->k_q8) : at->k_cache;
+        v = q8 ? static_cast<void*>(at->v_q8) : at->v_cache;
+      }
+      if (!kv(k, at != nullptr ? at->k_scale : nullptr, h.position, "K cache",
+              "K scales", false) ||
+          !kv(v, at != nullptr ? at->v_scale : nullptr, h.position, "V cache",
+              "V scales", false)) {
         return 0;
       }
       // Serialize only unpooled rows, in chronological order. The physical
@@ -1377,14 +1400,16 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
             "draft pooled keys",
             std::uint64_t{h.indexer_head_dim} * sizeof(__half), true, true))
       return 0;
-    const std::uint64_t mtp_kv_bytes =
-        std::uint64_t{h.mtp_position} * h.kv_row * sizeof(__half);
-    if (!region(mtp != nullptr ? mtp->k_cache : nullptr, mtp_kv_bytes,
-                "draft K cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
-        !region(mtp != nullptr ? mtp->v_cache : nullptr, mtp_kv_bytes,
-                "draft V cache", std::uint64_t{h.kv_row} * sizeof(__half),
-                true) ||
+    void* mtp_k = nullptr;
+    void* mtp_v = nullptr;
+    if (mtp != nullptr) {
+      mtp_k = q8 ? static_cast<void*>(mtp->k_q8) : mtp->k_cache;
+      mtp_v = q8 ? static_cast<void*>(mtp->v_q8) : mtp->v_cache;
+    }
+    if (!kv(mtp_k, mtp != nullptr ? mtp->k_scale : nullptr, h.mtp_position,
+            "draft K cache", "draft K scales", true) ||
+        !kv(mtp_v, mtp != nullptr ? mtp->v_scale : nullptr, h.mtp_position,
+            "draft V cache", "draft V scales", true) ||
         !region(
             mtp != nullptr ? mtp->h : nullptr,
             h.mtp_residual_valid ? std::uint64_t{h.hc_dim} * sizeof(float) : 0,
@@ -1401,8 +1426,9 @@ std::uint64_t Executor::WalkSnapshot(const SnapshotHeader& h,
 
 std::uint64_t Executor::SnapshotBytes(const Session& session,
                                       std::uint32_t hidden_rows) const {
-  SnapshotHeader h = MakeSnapshotHeader(config(), model_->trunk_heads(),
-                                        session.mtp_enabled_, session);
+  SnapshotHeader h =
+      MakeSnapshotHeader(config(), model_->trunk_heads(), session.mtp_enabled_,
+                         session, options_.kv_cache_type);
   h.blocks = session.blocks_;
   h.mtp_blocks = session.mtp_.blocks;
   h.mtp_position = session.mtp_.position;
@@ -1434,8 +1460,9 @@ bool Executor::SaveSnapshot(const Session& session, std::uint32_t hidden_rows,
     AssignError(error_msg, "kept trunk rows exceed the position or batch");
     return false;
   }
-  SnapshotHeader h = MakeSnapshotHeader(config(), model_->trunk_heads(),
-                                        session.mtp_enabled_, session);
+  SnapshotHeader h =
+      MakeSnapshotHeader(config(), model_->trunk_heads(), session.mtp_enabled_,
+                         session, options_.kv_cache_type);
   h.blocks = session.blocks_;
   h.mtp_blocks = session.mtp_.blocks;
   h.mtp_position = session.mtp_.position;
@@ -1570,7 +1597,7 @@ std::uint64_t Executor::PrefillCheckpointBytes(const Session& session,
                                                std::uint32_t position) const {
   const auto& c = config();
   auto h = MakeSnapshotHeader(c, model_->trunk_heads(), session.mtp_enabled_,
-                              session);
+                              session, options_.kv_cache_type);
   h.position = position;
   h.blocks = c.compress_ratio > 0 && position > c.indexer_top_k
                  ? position / c.compress_ratio
@@ -1605,8 +1632,9 @@ bool Executor::RestoreSnapshot(Session& session,
   }
   SnapshotHeader h{};
   std::memcpy(&h, payload.data(), sizeof(h));
-  const SnapshotHeader mine = MakeSnapshotHeader(
-      config(), model_->trunk_heads(), session.mtp_enabled_, session);
+  const SnapshotHeader mine =
+      MakeSnapshotHeader(config(), model_->trunk_heads(), session.mtp_enabled_,
+                         session, options_.kv_cache_type);
   if (!SameGeometry(h, mine)) {
     AssignError(error_msg, "snapshot was taken with another model geometry");
     return false;
@@ -2335,6 +2363,10 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
   attn.rope = session.vision_input_.rope();
   attn.k_cache = session.mtp_.k_cache;
   attn.v_cache = session.mtp_.v_cache;
+  attn.k_q8 = session.mtp_.k_q8;
+  attn.v_q8 = session.mtp_.v_q8;
+  attn.k_scale = session.mtp_.k_scale;
+  attn.v_scale = session.mtp_.v_scale;
   attn.index_k = session.mtp_.index_k;
   attn.block_k = session.mtp_.block_k;
   // The draft block's attention runs at its own position.
@@ -2370,8 +2402,9 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     kv.rows = 2 * heads.AttentionKvDim();
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
         !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
-                          nullptr, attn.k_cache, attn.v_cache, n, 0,
-                          heads.attn_kv, heads.attn_dim, c.rotary_dim,
+                          nullptr, attn.k_cache, attn.v_cache,
+                          {attn.k_q8, attn.v_q8, attn.k_scale, attn.v_scale}, n,
+                          0, heads.attn_kv, heads.attn_dim, c.rotary_dim,
                           &session.control_->mtp_position, c.rope_theta,
                           c.rms_eps, stream_, attn.rope, false, yarn_)) {
       AssignError(error_msg, "MTP cache projection failed");

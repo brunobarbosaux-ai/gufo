@@ -205,12 +205,12 @@ void AttentionCase(std::uint32_t tokens) {
   if (!q::AttentionF16Gemm(
           q::DenseWeights::kQ8_0, q8.get(), x.as<__half>(), gamma.as<float>(),
           gamma.as<float>(), query_q8.as<float>(), gate_q8.as<float>(),
-          keys_q8.as<__half>(), values_q8.as<__half>(), tokens,
+          keys_q8.as<__half>(), values_q8.as<__half>(), {}, tokens,
           position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr) ||
       !q::AttentionF16Gemm(
           q::DenseWeights::kF16, f16.get(), x.as<__half>(), gamma.as<float>(),
           gamma.as<float>(), query_f16.as<float>(), gate_f16.as<float>(),
-          keys_f16.as<__half>(), values_f16.as<__half>(), tokens,
+          keys_f16.as<__half>(), values_f16.as<__half>(), {}, tokens,
           position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr))
     throw std::runtime_error("AttentionF16Gemm rejected a supported shape");
   CheckHip(hipDeviceSynchronize(), "attention");

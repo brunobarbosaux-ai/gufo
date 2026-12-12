@@ -121,9 +121,9 @@ int main(int argc, char** argv) try {
     std::uint32_t* d_counts = Upload(std::vector<std::uint32_t>(kMaxRows));
     for (const std::uint32_t rows : {1u, 2u, 4u, 8u}) {
       const auto run = [&] {
-        q::Attention(d_q, d_k, d_v, d_mask, mask_words, d_out, d_part, kSplits,
-                     rows, d_pos, kHeads, kKvHeads, kDim, kRatio, nullptr,
-                     d_lists, d_counts, kSelected);
+        q::Attention(d_q, d_k, d_v, {}, d_mask, mask_words, d_out, d_part,
+                     kSplits, rows, d_pos, kHeads, kKvHeads, kDim, kRatio,
+                     nullptr, d_lists, d_counts, kSelected);
       };
       run();
       CheckHip(hipDeviceSynchronize(), "hipDeviceSynchronize");

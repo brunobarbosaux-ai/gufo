@@ -124,6 +124,16 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
   HipBuffer<float> v(static_cast<std::size_t>(n) * kKvWidth);
   HipBuffer<__half> k_ref(cache_rows * kKvWidth), v_ref(cache_rows * kKvWidth);
   HipBuffer<__half> k_out(cache_rows * kKvWidth), v_out(cache_rows * kKvWidth);
+  // q8_0 caches: codes and one scale per 32 values, filled by StoreKvQ8 from
+  // the reference's f32 rows and by PrepareAttention.
+  const std::size_t scales = cache_rows * kKvWidth / 32;
+  HipBuffer<std::int8_t> kq_ref(cache_rows * kKvWidth),
+      vq_ref(cache_rows * kKvWidth), kq_out(cache_rows * kKvWidth),
+      vq_out(cache_rows * kKvWidth);
+  HipBuffer<__half> ks_ref(scales), vs_ref(scales), ks_out(scales),
+      vs_out(scales);
+  const q::KvQ8Rows q8_out{kq_out.get(), vq_out.get(), ks_out.get(),
+                           vs_out.get()};
   HipBuffer<std::uint32_t> pos(1);
   Upload(&packed, MakeValues(static_cast<std::size_t>(n) * stride, 17, 4.0F));
   auto qg = MakeValues(kDim, 37, 0.5F);
@@ -189,6 +199,10 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
             nullptr, yarn);
     q::StoreKv(k.get(), k_ref.get(), n, kKvWidth, pos.get(), nullptr);
     q::StoreKv(v.get(), v_ref.get(), n, kKvWidth, pos.get(), nullptr);
+    q::StoreKvQ8(k.get(), kq_ref.get(), ks_ref.get(), n, kKvWidth, pos.get(),
+                 nullptr);
+    q::StoreKvQ8(v.get(), vq_ref.get(), vs_ref.get(), n, kKvWidth, pos.get(),
+                 nullptr);
     CheckHip(hipDeviceSynchronize(), "preparation reference ready");
     if (replay == 0) {
       CheckHip(
@@ -196,8 +210,9 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
           "preparation capture");
       const bool supported = q::PrepareAttention(
           packed.get(), stride, q_gamma.get(), k_gamma.get(), q_out.get(),
-          gate_out.get(), k_out.get(), v_out.get(), n, kHeads, kKvHeads, kDim,
-          rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false, yarn);
+          gate_out.get(), k_out.get(), v_out.get(), {}, n, kHeads, kKvHeads,
+          kDim, rotary, pos.get(), 1e7F, 1e-6F, capture.stream, nullptr, false,
+          yarn);
       CheckHip(hipStreamEndCapture(capture.stream, &capture.graph),
                "preparation capture end");
       if (!supported)
@@ -218,6 +233,24 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
          "key cache", replay);
     same(v_ref.get() + first * kKvWidth, v_out.get() + first * kKvWidth, window,
          "value cache", replay);
+    // Every q8_0 writer stores the same blocks from the same f32 rows.
+    if (!q::PrepareAttention(
+            packed.get(), stride, q_gamma.get(), k_gamma.get(), q_out.get(),
+            gate_out.get(), nullptr, nullptr, q8_out, n, kHeads, kKvHeads, kDim,
+            rotary, pos.get(), 1e7F, 1e-6F, nullptr, nullptr, false, yarn))
+      throw std::runtime_error("q8_0 preparation rejected geometry");
+    CheckHip(hipDeviceSynchronize(), "q8_0 preparation ready");
+    same(q_ref.get(), q_out.get(), count, "q8_0 queries", replay);
+    same(kq_ref.get() + first * kKvWidth, kq_out.get() + first * kKvWidth,
+         window, "q8_0 key codes", replay);
+    same(vq_ref.get() + first * kKvWidth, vq_out.get() + first * kKvWidth,
+         window, "q8_0 value codes", replay);
+    same(ks_ref.get() + first * kKvWidth / 32,
+         ks_out.get() + first * kKvWidth / 32, window / 32, "q8_0 key scales",
+         replay);
+    same(vs_ref.get() + first * kKvWidth / 32,
+         vs_out.get() + first * kKvWidth / 32, window / 32, "q8_0 value scales",
+         replay);
   }
   if (n >= 32) {
     // Each small prefill piece must match the full preparation, including
@@ -229,9 +262,17 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
                 packed.get() + std::size_t(off) * stride, stride, q_gamma.get(),
                 k_gamma.get(), q_out.get() + std::size_t(off) * kQWidth,
                 gate_out.get() + std::size_t(off) * kQWidth, k_out.get(),
-                v_out.get(), std::min(chunk, n - off), kHeads, kKvHeads, kDim,
-                rotary, pos.get(), 1e7F, 1e-6F, nullptr, nullptr, true, yarn))
+                v_out.get(), {}, std::min(chunk, n - off), kHeads, kKvHeads,
+                kDim, rotary, pos.get(), 1e7F, 1e-6F, nullptr, nullptr, true,
+                yarn))
           throw std::runtime_error("prefill preparation rejected a short tail");
+        if (!q::PrepareAttention(
+                packed.get() + std::size_t(off) * stride, stride, q_gamma.get(),
+                k_gamma.get(), q_out.get() + std::size_t(off) * kQWidth,
+                gate_out.get() + std::size_t(off) * kQWidth, nullptr, nullptr,
+                q8_out, std::min(chunk, n - off), kHeads, kKvHeads, kDim,
+                rotary, pos.get(), 1e7F, 1e-6F, nullptr, nullptr, true, yarn))
+          throw std::runtime_error("q8_0 prefill rejected a short tail");
       }
       CheckHip(hipDeviceSynchronize(), "short prefill preparation");
       same(q_ref.get(), q_out.get(), count, "prefill queries", chunk);
@@ -239,6 +280,14 @@ void CheckPreparation(std::uint32_t n, std::uint32_t start,
       same(k_ref.get(), k_out.get(), cache_rows * kKvWidth, "prefill keys",
            chunk);
       same(v_ref.get(), v_out.get(), cache_rows * kKvWidth, "prefill values",
+           chunk);
+      same(kq_ref.get(), kq_out.get(), cache_rows * kKvWidth,
+           "q8_0 prefill key codes", chunk);
+      same(vq_ref.get(), vq_out.get(), cache_rows * kKvWidth,
+           "q8_0 prefill value codes", chunk);
+      same(ks_ref.get(), ks_out.get(), scales, "q8_0 prefill key scales",
+           chunk);
+      same(vs_ref.get(), vs_out.get(), scales, "q8_0 prefill value scales",
            chunk);
     }
   }
@@ -425,6 +474,97 @@ void CheckRerotation(const std::vector<float>& path, std::uint32_t rows,
             << " positions: within " << worst << " F16 ulp of each pair\n";
 }
 
+// The q8_0 form of CheckRerotation: each hop requantizes the rotated blocks,
+// so a key may drift by about half a quantization step per hop. The
+// blocks past the rotary dimensions keep their codes and scales.
+void CheckRerotationQ8(const std::vector<float>& path, std::uint32_t rows,
+                       std::uint32_t first = 0) {
+  const auto rope_for = [](float factor) {
+    return factor == 1.0F ? qfn::YarnRope{} : Yarn(factor);
+  };
+  const std::size_t count = std::size_t{rows} * kKvWidth;
+  HipBuffer<float> source(count), work(count);
+  HipBuffer<std::int8_t> rotated(count), expected(count), last(count);
+  HipBuffer<__half> rotated_scales(count / 32), expected_scales(count / 32),
+      last_scales(count / 32);
+  HipBuffer<std::uint32_t> pos(1);
+  Upload(&source, MakeValues(count, 0xC0FFEE, 1.0F));
+  Upload(&pos, std::vector<std::uint32_t>{0});
+  const auto write = [&](float factor, HipBuffer<std::int8_t>* codes,
+                         HipBuffer<__half>* scales) {
+    CheckHip(hipMemcpy(work.get(), source.get(), source.bytes(),
+                       hipMemcpyDeviceToDevice),
+             "q8_0 re-rotation input");
+    q::Rope(work.get(), rows, kKvHeads, kDim, 64, pos.get(), 1e7F, nullptr,
+            nullptr, rope_for(factor));
+    q::StoreKvQ8(work.get(), codes->get(), scales->get(), rows, kKvWidth,
+                 pos.get(), nullptr);
+  };
+  write(path.front(), &rotated, &rotated_scales);
+  write(path.back(), &expected, &expected_scales);
+  for (std::size_t hop = 1; hop + 1 < path.size(); ++hop)
+    if (!q::RerotateKeysQ8(rotated.get(), rotated_scales.get(), rotated.get(),
+                           rotated_scales.get(), 0, rows, kKvHeads, kDim, 64, 1,
+                           1e7F, nullptr, rope_for(path[hop - 1]),
+                           rope_for(path[hop]), nullptr))
+      throw std::runtime_error("q8_0 re-rotation rejected the geometry");
+  // The last hop copies (as a capture does), from row `first`.
+  const std::size_t skipped = std::size_t{first} * kKvWidth;
+  if (!q::RerotateKeysQ8(rotated.get() + skipped,
+                         rotated_scales.get() + skipped / 32, last.get(),
+                         last_scales.get(), first, rows - first, kKvHeads, kDim,
+                         64, 1, 1e7F, nullptr, rope_for(path[path.size() - 2]),
+                         rope_for(path.back()), nullptr))
+    throw std::runtime_error("q8_0 re-rotation copy rejected the geometry");
+  CheckHip(hipDeviceSynchronize(), "q8_0 re-rotation");
+  const auto download = [](auto* buffer, std::size_t size) {
+    using T = std::remove_pointer_t<decltype(buffer->get())>;
+    std::vector<T> values(size);
+    CheckHip(hipMemcpy(values.data(), buffer->get(), size * sizeof(T),
+                       hipMemcpyDeviceToHost),
+             "q8_0 re-rotated keys");
+    return values;
+  };
+  const auto got = download(&last, count - skipped);
+  const auto got_scales = download(&last_scales, (count - skipped) / 32);
+  const auto want = download(&expected, count);
+  const auto want_scales = download(&expected_scales, count / 32);
+  double worst = 0.0, squares = 0.0;
+  std::size_t rotated_values = 0;
+  // Half a step for each write and requantization (the initial write, each
+  // hop and the direct write), with room for block maxima that move as a
+  // rotation mixes the two halves of each pair.
+  const double bound = 0.75 * static_cast<double>(path.size() + 1);
+  for (std::size_t i = skipped; i < count; ++i) {
+    const std::size_t block = i / 32;
+    if (i % kDim >= 64) {
+      if (got[i - skipped] != want[i] ||
+          std::memcmp(&got_scales[block - skipped / 32], &want_scales[block],
+                      sizeof(__half)) != 0)
+        throw std::runtime_error("q8_0 re-rotation changed a non-rotary block");
+      continue;
+    }
+    const float step = __half2float(want_scales[block]);
+    const float a = static_cast<float>(got[i - skipped]) *
+                    __half2float(got_scales[block - skipped / 32]);
+    const float b = static_cast<float>(want[i]) * step;
+    const double error = std::fabs(a - b) / step;
+    worst = std::max(worst, error);
+    squares += error * error;
+    ++rotated_values;
+    if (error > bound)
+      throw std::runtime_error(
+          "q8_0 re-rotated key differs from a direct write: position " +
+          std::to_string(i / kKvWidth) + " dim " + std::to_string(i % kDim) +
+          ", " + std::to_string(error) + " steps");
+  }
+  std::cout << "q8_0 dynamic YaRN re-rotation " << path.front() << " -> "
+            << path.back() << " in " << path.size() - 1 << " hops over " << rows
+            << " positions: worst " << worst << " steps, RMS "
+            << std::sqrt(squares / static_cast<double>(rotated_values))
+            << " steps of the direct write\n";
+}
+
 // mRoPE: pair i reads T, H or W exactly as qwen::vision::RopePosition does.
 void CheckYarnVisionPhase(float factor) {
   const std::vector<std::int32_t> thw{300000, 200000, 250000};
@@ -489,9 +629,18 @@ void CheckOracleRms() {
 /// FP64 gated attention over the keys each row can see: every key below
 /// pos + 1, or with a mask the selected complete blocks plus the incomplete
 /// tail block. An independent formula for the per-token kernel.
+double Value(__half x) {
+  return __half2float(x);
+}
+double Value(float x) {
+  return x;
+}
+
+/// Cache rows are f16, or f32 for the dequantized values of a q8_0 cache.
+template<typename T>
 std::vector<double> Fp64Attention(
     const std::vector<float>& qv, const std::vector<float>& gate,
-    const std::vector<__half>& kh, const std::vector<__half>& vh,
+    const std::vector<T>& kh, const std::vector<T>& vh,
     const std::uint32_t* mask, std::uint32_t mask_words, std::uint32_t n_tokens,
     std::uint32_t start_pos, std::uint32_t ratio = kRatio) {
   std::vector<double> out(static_cast<std::size_t>(n_tokens) * kQWidth);
@@ -520,8 +669,7 @@ std::vector<double> Fp64Attention(
         const std::size_t base = keys[k] * std::size_t{kKvWidth} + kv_head;
         double dot = 0.0;
         for (std::uint32_t d = 0; d < kDim; ++d) {
-          dot += static_cast<double>(qv[row + d]) *
-                 static_cast<double>(__half2float(kh[base + d]));
+          dot += static_cast<double>(qv[row + d]) * Value(kh[base + d]);
         }
         scores[k] = dot * scale;
         maximum = std::max(maximum, scores[k]);
@@ -535,8 +683,7 @@ std::vector<double> Fp64Attention(
         double acc = 0.0;
         for (std::size_t k = 0; k < keys.size(); ++k) {
           acc += scores[k] *
-                 static_cast<double>(__half2float(
-                     vh[keys[k] * std::size_t{kKvWidth} + kv_head + d]));
+                 Value(vh[keys[k] * std::size_t{kKvWidth} + kv_head + d]);
         }
         const double g = static_cast<double>(gate[row + d]);
         out[row + d] = acc / sum / (1.0 + std::exp(-g));
@@ -544,6 +691,100 @@ std::vector<double> Fp64Attention(
     }
   }
   return out;
+}
+
+/// The per-token kernel (single-block and split) and the WMMA route over a
+/// q8_0 cache, against FP64 attention over the dequantized cache. The cache is
+/// quantized on the device by StoreKvQ8, as the writers do.
+void CheckQ8Attention(std::uint32_t n_tokens, std::uint32_t start_pos,
+                      bool masked, std::uint32_t seed) {
+  const std::uint32_t n_kv = start_pos + n_tokens;
+  const std::uint32_t mask_words = ((n_kv + kRatio - 1) / kRatio + 31) / 32;
+  const std::size_t q_count = static_cast<std::size_t>(n_tokens) * kQWidth;
+  const std::size_t kv_count = static_cast<std::size_t>(n_kv) * kKvWidth;
+  const auto qv = MakeValues(q_count, seed, 4.0F);
+  const auto gate = MakeValues(q_count, seed ^ 0x5555U, 3.0F);
+  std::vector<std::uint32_t> mask(static_cast<std::size_t>(n_tokens) *
+                                  mask_words);
+  std::uint32_t state = seed ^ 0x77777777U;
+  for (std::uint32_t& word : mask)
+    word = NextRandom(&state) & NextRandom(&state);
+  HipBuffer<float> d_q(q_count), d_gate(q_count), d_out(q_count);
+  HipBuffer<float> d_kf(kv_count), d_vf(kv_count);
+  HipBuffer<std::int8_t> d_kq(kv_count), d_vq(kv_count);
+  HipBuffer<__half> d_ks(kv_count / 32), d_vs(kv_count / 32);
+  HipBuffer<std::uint32_t> d_mask(mask.size()), d_zero(1), d_pos(1);
+  Upload(&d_q, qv);
+  Upload(&d_gate, gate);
+  Upload(&d_kf, MakeValues(kv_count, seed ^ 0xAAAAU, 1.0F));
+  Upload(&d_vf, MakeValues(kv_count, seed ^ 0x3333U, 1.0F));
+  Upload(&d_mask, mask);
+  Upload(&d_pos, std::vector<std::uint32_t>{start_pos});
+  q::StoreKvQ8(d_kf.get(), d_kq.get(), d_ks.get(), n_kv, kKvWidth, d_zero.get(),
+               nullptr);
+  q::StoreKvQ8(d_vf.get(), d_vq.get(), d_vs.get(), n_kv, kKvWidth, d_zero.get(),
+               nullptr);
+  CheckHip(hipDeviceSynchronize(), "q8_0 cache");
+  const auto dequantize = [&](HipBuffer<std::int8_t>* codes,
+                              HipBuffer<__half>* scales) {
+    std::vector<std::int8_t> c(kv_count);
+    std::vector<__half> d(kv_count / 32);
+    CheckHip(hipMemcpy(c.data(), codes->get(), codes->bytes(),
+                       hipMemcpyDeviceToHost),
+             "q8_0 codes");
+    CheckHip(hipMemcpy(d.data(), scales->get(), scales->bytes(),
+                       hipMemcpyDeviceToHost),
+             "q8_0 scales");
+    std::vector<float> values(kv_count);
+    for (std::size_t i = 0; i < kv_count; ++i)
+      values[i] = static_cast<float>(c[i]) * __half2float(d[i / 32]);
+    return values;
+  };
+  const auto exact = Fp64Attention(
+      qv, gate, dequantize(&d_kq, &d_ks), dequantize(&d_vq, &d_vs),
+      masked ? mask.data() : nullptr, mask_words, n_tokens, start_pos);
+  const q::KvQ8Rows q8{d_kq.get(), d_vq.get(), d_ks.get(), d_vs.get()};
+  constexpr std::uint32_t kSplits = 8;
+  HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * kHeads *
+                              kSplits * (kDim + 2));
+  for (const std::uint32_t splits : {1U, kSplits}) {
+    q::Attention(d_q.get(), nullptr, nullptr, q8,
+                 masked ? d_mask.get() : nullptr, mask_words, d_out.get(),
+                 splits > 1 ? d_partials.get() : nullptr, splits, n_tokens,
+                 d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr);
+    q::SigmoidMul(d_out.get(), d_gate.get(), q_count, nullptr);
+    CheckHip(hipDeviceSynchronize(), "q8_0 attention");
+    const auto out = Download(&d_out, q_count);
+    double worst = 0.0;
+    for (std::size_t i = 0; i < q_count; ++i)
+      worst = std::max(worst, std::abs(out[i] - exact[i]));
+    std::cout << "q8_0 decode attention n=" << n_tokens
+              << " start=" << start_pos << " masked=" << masked
+              << " splits=" << splits << ": FP64 worst absolute error " << worst
+              << '\n';
+    if (!(worst <= kFp64Limit))
+      throw std::runtime_error("q8_0 attention exceeds its FP64 limit");
+  }
+  // The WMMA route stages the dequantized rows as f16, like an f16 cache;
+  // it keeps the f16 route's bound against the per-token reference.
+  if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), nullptr, nullptr, q8,
+                              masked ? d_mask.get() : nullptr, mask_words,
+                              d_out.get(), n_tokens, start_pos, kHeads,
+                              kKvHeads, kDim, kRatio, nullptr))
+    throw std::runtime_error("q8_0 WMMA attention rejected the geometry");
+  CheckHip(hipDeviceSynchronize(), "q8_0 WMMA attention");
+  const auto out = Download(&d_out, q_count);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < q_count; ++i) {
+    if (!std::isfinite(out[i]))
+      throw std::runtime_error("q8_0 WMMA attention output is not finite");
+    worst = std::max(worst, std::abs(out[i] - exact[i]));
+  }
+  std::cout << "q8_0 WMMA attention n=" << n_tokens << " start=" << start_pos
+            << " masked=" << masked << ": FP64 worst absolute error " << worst
+            << '\n';
+  if (worst > 1e-2)
+    throw std::runtime_error("q8_0 WMMA attention exceeds its bound");
 }
 
 /// Runs the per-token reference and the fused WMMA route over the same
@@ -613,7 +854,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   Upload(&d_pos, std::vector<std::uint32_t>{start_pos});
   const std::uint32_t* mask_ptr = masked ? d_mask.get() : nullptr;
 
-  q::Attention(d_q.get(), d_k.get(), d_v.get(), mask_ptr, mask_words,
+  q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, mask_ptr, mask_words,
                d_ref.get(), nullptr, 1, n_tokens, d_pos.get(), kHeads, kKvHeads,
                kDim, kRatio, nullptr);
   q::SigmoidMul(d_ref.get(), d_gate.get(), q_count, nullptr);
@@ -624,7 +865,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     HipBuffer<float> d_split(q_count);
     HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * kHeads *
                                 kSplits * (kDim + 2));
-    q::Attention(d_q.get(), d_k.get(), d_v.get(), mask_ptr, mask_words,
+    q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, mask_ptr, mask_words,
                  d_split.get(), d_partials.get(), kSplits, n_tokens,
                  d_pos.get(), kHeads, kKvHeads, kDim, kRatio, nullptr);
     q::SigmoidMul(d_split.get(), d_gate.get(), q_count, nullptr);
@@ -654,7 +895,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
       throw std::runtime_error("split-key attention disagrees");
     }
   }
-  if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
+  if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(), {},
                               mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
                               nullptr)) {
@@ -664,7 +905,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
 
   const auto ref = Download(&d_ref, q_count);
   const auto out = Download(&d_wmma, q_count);
-  if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
+  if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(), {},
                               mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
                               nullptr)) {
@@ -678,9 +919,9 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     constexpr float poison = -12345.0F;
     Upload(&d_wmma, std::vector<float>(q_count, poison));
     if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
-                                mask_ptr, mask_words, d_wmma.get(), n_tokens,
-                                start_pos, kHeads, kKvHeads, kDim, kRatio,
-                                nullptr, true)) {
+                                {}, mask_ptr, mask_words, d_wmma.get(),
+                                n_tokens, start_pos, kHeads, kKvHeads, kDim,
+                                kRatio, nullptr, true)) {
       throw std::runtime_error("last-tile attention rejected the geometry");
     }
     const auto tail = Download(&d_wmma, q_count);
@@ -798,7 +1039,7 @@ void CheckStructured(const char* name, std::uint32_t n_tokens,
   for (const std::uint32_t splits : {0U, 1U, 3U, 8U}) {
     HipBuffer<float> d_partials(static_cast<std::size_t>(n_tokens) * kHeads *
                                 std::max(splits, 1U) * (kDim + 2));
-    q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+    q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, d_mask.get(), mask_words,
                  d_out.get(), splits == 0 ? nullptr : d_partials.get(), splits,
                  n_tokens, d_pos.get(), kHeads, kKvHeads, kDim, ratio, nullptr);
     q::SigmoidMul(d_out.get(), d_gate.get(), q_count, nullptr);
@@ -806,10 +1047,11 @@ void CheckStructured(const char* name, std::uint32_t n_tokens,
     const auto out = Download(&d_out, q_count);
     if (ratio == kRatio) {
       HipBuffer<float> d_list(q_count);
-      q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
-                   d_list.get(), splits == 0 ? nullptr : d_partials.get(),
-                   splits, n_tokens, d_pos.get(), kHeads, kKvHeads, kDim, ratio,
-                   nullptr, d_lists.get(), d_counts.get(), list_capacity);
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, d_mask.get(),
+                   mask_words, d_list.get(),
+                   splits == 0 ? nullptr : d_partials.get(), splits, n_tokens,
+                   d_pos.get(), kHeads, kKvHeads, kDim, ratio, nullptr,
+                   d_lists.get(), d_counts.get(), list_capacity);
       q::SigmoidMul(d_list.get(), d_gate.get(), q_count, nullptr);
       CheckHip(hipDeviceSynchronize(), "structured list attention");
       const auto list = Download(&d_list, q_count);
@@ -907,10 +1149,10 @@ void CheckLists(std::uint32_t n_tokens, std::uint32_t start_pos,
     HipBuffer<float> d_walk(q_count);
     HipBuffer<float> d_list(q_count);
     float* partials = splits == 0 ? nullptr : d_partials.get();
-    q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+    q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, d_mask.get(), mask_words,
                  d_walk.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
                  kKvHeads, kDim, kRatio, nullptr);
-    q::Attention(d_q.get(), d_k.get(), d_v.get(), d_mask.get(), mask_words,
+    q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, d_mask.get(), mask_words,
                  d_list.get(), partials, splits, n_tokens, d_pos.get(), kHeads,
                  kKvHeads, kDim, kRatio, nullptr, d_lists.get(), d_counts.get(),
                  kBudget);
@@ -985,7 +1227,7 @@ void CheckPositionPastMask() {
     const auto attend = [&](HipBuffer<std::uint32_t>& mask, std::uint32_t words,
                             bool lists) {
       HipBuffer<float> d_out(kQWidth);
-      q::Attention(d_q.get(), d_k.get(), d_v.get(), mask.get(), words,
+      q::Attention(d_q.get(), d_k.get(), d_v.get(), {}, mask.get(), words,
                    d_out.get(), partials, splits, 1, d_pos.get(), kHeads,
                    kKvHeads, kDim, kRatio, nullptr,
                    lists ? d_lists.get() : nullptr,
@@ -1077,7 +1319,7 @@ void CheckBudgetRows(std::uint32_t seed) {
                             std::uint32_t dense_extent) {
       Upload(&d_pos, std::vector<std::uint32_t>{first + row});
       q::Attention(
-          d_q.get() + std::size_t{row} * kQWidth, d_k.get(), d_v.get(),
+          d_q.get() + std::size_t{row} * kQWidth, d_k.get(), d_v.get(), {},
           masked ? d_mask.get() + std::size_t{row} * mask_words : nullptr,
           mask_words, d_out.get() + std::size_t{row} * kQWidth,
           d_partials.get(), kSplits, rows, d_pos.get(), kHeads, kKvHeads, kDim,
@@ -1130,7 +1372,7 @@ void CheckChunks(std::uint32_t n, std::uint32_t split) {
   const auto run = [&](std::uint32_t start, std::uint32_t rows, float* out) {
     const auto offset = std::size_t(start) * kQWidth;
     if (!q::WmmaCausalAttention(queries.get() + offset, gates.get() + offset,
-                                keys.get(), values.get(), nullptr, 0,
+                                keys.get(), values.get(), {}, nullptr, 0,
                                 out + offset, rows, start, kHeads, kKvHeads,
                                 kDim, kRatio, nullptr)) {
       throw std::runtime_error("chunk attention rejected geometry");
@@ -1164,7 +1406,7 @@ void CheckWmmaLiveExtent() {
   // Both cases are refused before any launch, so the small buffers are safe.
   const auto accepts = [&](std::uint32_t n, std::uint32_t start,
                            std::uint32_t words) {
-    return q::WmmaCausalAttention(qv.get(), gate.get(), k.get(), v.get(),
+    return q::WmmaCausalAttention(qv.get(), gate.get(), k.get(), v.get(), {},
                                   mask.get(), words, out.get(), n, start,
                                   kHeads, kKvHeads, kDim, kRatio, nullptr);
   };
@@ -1197,6 +1439,11 @@ int main() {
     CheckPreparation(7, 131069, 256);
     CheckPreparation(8, 4096, 64, Yarn(1.5625F));
     CheckPreparation(65, 300000, 64, Yarn(2.5F));
+    CheckQ8Attention(1, 4095, false, 0x9A11U);
+    CheckQ8Attention(2, 20000, true, 0x9A12U);
+    CheckQ8Attention(5, 8189, true, 0x9A13U);
+    CheckQ8Attention(37, 5000, false, 0x9A14U);
+    CheckQ8Attention(64, 12000, true, 0x9A15U);
     CheckRopeSinCos();
     CheckYarnPhase(1.0F, 262143);  // off: sincosf accuracy at native depth
     for (const float factor : {1.5625F, 2.5F, 4.0F})
@@ -1209,6 +1456,11 @@ int main() {
     CheckRerotation({1.0F, 2.0F, 3.0F, 3.875F}, 300000);
     CheckRerotation({1.5625F, 1.0F}, 300000, 262144);
     CheckRerotation({1.0F, 1.5625F, 1.0F, 1.5625F}, 300000);
+    CheckRerotationQ8({1.0F, 2.0F}, 300000);
+    CheckRerotationQ8({2.0F, 1.0F}, 300000);
+    CheckRerotationQ8({1.0F, 2.0F, 3.0F, 3.875F}, 300000);
+    CheckRerotationQ8({1.5625F, 1.0F}, 300000, 262144);
+    CheckRerotationQ8({1.0F, 1.5625F, 1.0F, 1.5625F}, 300000);
     CheckOracleRms();
     // Structured selections against the sparse path's 1024-block compaction
     // windows and 64-block key tiles. At 131069 the last 512 blocks sit in

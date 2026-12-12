@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/ops/token.hpp"
+#include "src/families/qwen/qwen4exp_engine/kv_cache_type.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
@@ -190,8 +191,15 @@ private:
   };
   struct AttentionState {
     const qwen::vision::DeviceRope* rope{nullptr};
-    __half* k_cache{nullptr};  ///< [max_context][kv_heads*d]
-    __half* v_cache{nullptr};  ///< [max_context][kv_heads*d]
+    __half* k_cache{nullptr};  ///< [max_context][kv_heads*d]; f16 KV only
+    __half* v_cache{nullptr};  ///< [max_context][kv_heads*d]; f16 KV only
+    /// q8_0 KV (KvCacheType::kQ8_0) instead of k_cache/v_cache: int8 codes
+    /// [max_context][kv_heads*d] and f16 scales [max_context][kv_heads*d/32],
+    /// one per 32 values (QuantizeKvQ8 in kernels.hpp).
+    std::int8_t* k_q8{nullptr};
+    std::int8_t* v_q8{nullptr};
+    __half* k_scale{nullptr};
+    __half* v_scale{nullptr};
     float* index_k{nullptr};   ///< [index_capacity_][indexer_dim] raw ring
     __half* block_k{nullptr};  ///< [max_context/ratio][indexer_dim]
   };
@@ -209,6 +217,10 @@ private:
   struct MtpState {
     __half* k_cache{nullptr};
     __half* v_cache{nullptr};
+    std::int8_t* k_q8{nullptr};  ///< q8_0 KV, as in AttentionState
+    std::int8_t* v_q8{nullptr};
+    __half* k_scale{nullptr};
+    __half* v_scale{nullptr};
     float* index_k{nullptr};
     __half* block_k{nullptr};
     std::uint32_t blocks{0};
@@ -348,6 +360,15 @@ public:
                       std::uint32_t count, bool pooled,
                       const qwen::vision::DeviceRope* rope, __half* destination,
                       hipStream_t stream, bool draft = false) const;
+  /// CopyNativeKeys for q8_0 key rows: writes the requested rows' codes
+  /// and/or scales (a null destination plane is skipped), requantized after
+  /// the rotation. False if the geometry has no q8_0 re-rotation.
+  bool CopyNativeKeysQ8(const Session& s, const std::int8_t* codes,
+                        const __half* scales, std::uint32_t first,
+                        std::uint32_t count,
+                        const qwen::vision::DeviceRope* rope,
+                        std::int8_t* destination, __half* destination_scales,
+                        hipStream_t stream, bool draft = false) const;
 
   struct Options {
     /// The model's per-launch operator table (required).
@@ -387,6 +408,8 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// How attention K and V rows are stored (`--kv-cache`).
+    KvCacheType kv_cache_type{KvCacheType::kF16};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -807,6 +830,9 @@ private:
       gufo::mem::StateBufferId state{0};
       gufo::mem::StateBufferId k{0};
       gufo::mem::StateBufferId v{0};
+      /// q8_0 KV only: the scale planes beside the k and v codes.
+      std::optional<gufo::mem::StateBufferId> k_scale;
+      std::optional<gufo::mem::StateBufferId> v_scale;
       gufo::mem::StateBufferId index_k{0};
       gufo::mem::StateBufferId block_k{0};
     };

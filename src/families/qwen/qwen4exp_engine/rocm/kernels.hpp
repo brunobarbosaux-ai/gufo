@@ -301,6 +301,24 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
                    std::uint32_t n_tokens, std::uint32_t rank,
                    std::uint32_t hc_dim, hipStream_t stream);
 
+/// q8_0 K/V cache rows (rocm/kv_q8.hip.hpp): int8 codes and one f16 scale per
+/// 32 values. All null for an f16 cache.
+struct KvQ8Rows {
+  std::int8_t* k{};
+  std::int8_t* v{};
+  __half* k_scale{};
+  __half* v_scale{};
+};
+
+/// Whether a projection has a cache to write: f16 keys and values, or a
+/// complete set of q8_0 planes.
+inline bool KvOutputsValid(const __half* keys, const __half* values,
+                           const KvQ8Rows& q8) {
+  return q8.k == nullptr ? keys != nullptr && values != nullptr
+                         : q8.v != nullptr && q8.k_scale != nullptr &&
+                               q8.v_scale != nullptr;
+}
+
 /// Weight rows of the dense F16 WMMA routes (AttentionF16Gemm, DenseF16Gemm,
 /// DenseF16SsmGemm): Q8_0 codes decoded to F16
 /// in LDS, or F16 rows staged as they are (a BF16 projection uploaded as
@@ -309,7 +327,8 @@ enum class DenseWeights { kQ8_0, kF16 };
 
 /// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
 /// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
-/// Writes Q/gates in F32 and K/V caches in F16, preserving separate rounding.
+/// Writes Q/gates in F32 and K/V caches in F16 (or q8_0 when `q8.k` is set),
+/// preserving separate rounding.
 /// Fixed geometry: 24 or 16 query heads, two KV heads, 256 dimensions, 64
 /// rotary.
 /// Requires at least 1024 tokens; cache capacity must include position +
@@ -318,18 +337,19 @@ enum class DenseWeights { kQ8_0, kF16 };
 bool AttentionF16Gemm(const void* weights, const __half* input,
                       const float* q_gamma, const float* k_gamma, float* query,
                       float* gate, __half* keys, __half* values,
-                      std::uint32_t n_tokens, const std::uint32_t* position,
-                      float theta, float eps, std::uint32_t heads,
-                      std::uint32_t hidden, hipStream_t stream,
+                      const KvQ8Rows& q8, std::uint32_t n_tokens,
+                      const std::uint32_t* position, float theta, float eps,
+                      std::uint32_t heads, std::uint32_t hidden,
+                      hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
                       const YarnRope& yarn = {});
 bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       const __half* input, const float* q_gamma,
                       const float* k_gamma, float* query, float* gate,
-                      __half* keys, __half* values, std::uint32_t n_tokens,
-                      const std::uint32_t* position, float theta, float eps,
-                      std::uint32_t heads, std::uint32_t hidden,
-                      hipStream_t stream,
+                      __half* keys, __half* values, const KvQ8Rows& q8,
+                      std::uint32_t n_tokens, const std::uint32_t* position,
+                      float theta, float eps, std::uint32_t heads,
+                      std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
                       const YarnRope& yarn = {});
 
@@ -612,16 +632,19 @@ void UnpackQGate(const float* qg, std::uint32_t qg_stride, float* q,
                  hipStream_t stream);
 
 /// Unpacks a stacked Q/gate/K/V projection, normalizes and rotates Q/K,
-/// and writes the F16 caches. Returns false for heads wider than 256.
+/// and writes the K/V caches: f16 rows, or q8_0 rows when `q8.k` is set
+/// (heads must then be a multiple of 32 wide). Returns false for heads wider
+/// than 256.
 /// With zero query heads, packed contains only K/V and q/gate may be null.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
 bool PrepareAttention(const float* packed, std::uint32_t stride,
                       const float* q_gamma, const float* k_gamma, float* q,
                       float* gate, __half* k_cache, __half* v_cache,
-                      std::uint32_t n_tokens, std::uint32_t heads,
-                      std::uint32_t kv_heads, std::uint32_t d,
-                      std::uint32_t rotary_dim, const std::uint32_t* start_pos,
-                      float theta, float eps, hipStream_t stream,
+                      const KvQ8Rows& q8, std::uint32_t n_tokens,
+                      std::uint32_t heads, std::uint32_t kv_heads,
+                      std::uint32_t d, std::uint32_t rotary_dim,
+                      const std::uint32_t* start_pos, float theta, float eps,
+                      hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
                       bool prefill = false, const YarnRope& yarn = {});
 
@@ -641,6 +664,11 @@ void Rope(float* x, std::uint32_t n_tokens, std::uint32_t heads,
 void StoreKv(const float* src, __half* cache, std::uint32_t n_tokens,
              std::uint32_t row_dim, const std::uint32_t* start_pos,
              hipStream_t stream);
+/// StoreKv into a q8_0 cache: codes[(start_pos + t)][row_dim] and
+/// scales[(start_pos + t)][row_dim / 32]; row_dim must be a multiple of 32.
+void StoreKvQ8(const float* src, std::int8_t* codes, __half* scales,
+               std::uint32_t n_tokens, std::uint32_t row_dim,
+               const std::uint32_t* start_pos, hipStream_t stream);
 /// Stores raw indexer rows in a power-of-two ring of `capacity` rows.
 void StoreRows(const float* src, float* dst, std::uint32_t n_tokens,
                std::uint32_t row_dim, const std::uint32_t* start_pos,
@@ -672,6 +700,20 @@ void RerotateKeys(const __half* source, __half* destination,
                   std::uint32_t rotary, std::uint32_t pos_stride, float theta,
                   const qwen::vision::DeviceRope* rope, const YarnRope& from,
                   const YarnRope& to, hipStream_t stream);
+
+/// RerotateKeys over q8_0 rows (codes and scales): dequantizes, rotates and
+/// requantizes the first `rotary` dimensions of each head; the rest keep
+/// their codes and scales. Without scaling on either side it copies the
+/// requantized rows (a no-op in place up to requantization). A null
+/// destination plane is skipped. Returns false unless `rotary` is a multiple
+/// of 64 and `head_dim` of 32.
+bool RerotateKeysQ8(const std::int8_t* source, const __half* source_scales,
+                    std::int8_t* destination, __half* destination_scales,
+                    std::uint32_t first_row, std::uint32_t n_rows,
+                    std::uint32_t heads, std::uint32_t head_dim,
+                    std::uint32_t rotary, std::uint32_t pos_stride, float theta,
+                    const qwen::vision::DeviceRope* rope, const YarnRope& from,
+                    const YarnRope& to, hipStream_t stream);
 
 /// Per query t (position *start_pos + first_token + t): scores every
 /// complete block below its own tail, keeps the `budget` highest, and
@@ -706,9 +748,11 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
 /// Rows seeing at most `dense_extent` keys ignore the mask and sweep densely,
 /// as they do without one; pass the token budget so a row's arithmetic does
 /// not depend on whether its batch crosses the budget.
+/// With `q8.k` set the cache is q8_0 and k_cache/v_cache are unused.
 void Attention(const float* q, const __half* k_cache, const __half* v_cache,
-               const std::uint32_t* mask, std::uint32_t mask_words, float* out,
-               float* partials, std::uint32_t splits, std::uint32_t n_tokens,
+               const KvQ8Rows& q8, const std::uint32_t* mask,
+               std::uint32_t mask_words, float* out, float* partials,
+               std::uint32_t splits, std::uint32_t n_tokens,
                const std::uint32_t* start_pos, std::uint32_t heads,
                std::uint32_t kv_heads, std::uint32_t d, std::uint32_t ratio,
                hipStream_t stream, std::uint32_t* lists = nullptr,
@@ -739,12 +783,12 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
 /// (asserted in TextRunnerPool::Request::Prefill).
 bool WmmaCausalAttention(const float* q, const float* gate,
                          const __half* k_cache, const __half* v_cache,
-                         const std::uint32_t* mask, std::uint32_t mask_words,
-                         float* out, std::uint32_t n_tokens,
-                         std::uint32_t start_pos, std::uint32_t heads,
-                         std::uint32_t kv_heads, std::uint32_t d,
-                         std::uint32_t ratio, hipStream_t stream,
-                         bool last_only = false);
+                         const KvQ8Rows& q8, const std::uint32_t* mask,
+                         std::uint32_t mask_words, float* out,
+                         std::uint32_t n_tokens, std::uint32_t start_pos,
+                         std::uint32_t heads, std::uint32_t kv_heads,
+                         std::uint32_t d, std::uint32_t ratio,
+                         hipStream_t stream, bool last_only = false);
 
 /// counts[e] = number of (token, slot) pairs routed to expert e.
 void ExpertCounts(const std::int32_t* ids, std::uint32_t* counts,

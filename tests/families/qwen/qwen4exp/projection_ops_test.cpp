@@ -275,8 +275,8 @@ void CheckAttentionProjection(
                            static_cast<float*>(expected[0]) + 8,
                            static_cast<float*>(expected[1]) + 8,
                            static_cast<__half*>(expected[2]) + 8,
-                           static_cast<__half*>(expected[3]) + 8, batch, 24, 2,
-                           256, 64, position, 1e7F, 1e-6F, nullptr, nullptr,
+                           static_cast<__half*>(expected[3]) + 8, {}, batch, 24,
+                           2, 256, 64, position, 1e7F, 1e-6F, nullptr, nullptr,
                            false, yarn))
     throw std::runtime_error("attention preparation rejected the model shape");
   hipStream_t stream = nullptr;
@@ -295,8 +295,9 @@ void CheckAttentionProjection(
                            static_cast<float*>(actual[0]) + 8,
                            static_cast<float*>(actual[1]) + 8,
                            static_cast<__half*>(actual[2]) + 8,
-                           static_cast<__half*>(actual[3]) + 8, batch, position,
-                           1e7F, 1e-6F, 24, 2560, stream, vision.rope(), yarn))
+                           static_cast<__half*>(actual[3]) + 8, {}, batch,
+                           position, 1e7F, 1e-6F, 24, 2560, stream,
+                           vision.rope(), yarn))
     throw std::runtime_error("attention fusion rejected the model shape");
   CheckHip(hipStreamEndCapture(stream, &graph), "attention capture end");
   CheckHip(hipGraphInstantiate(&replay, graph, nullptr, nullptr, 0),
@@ -327,14 +328,53 @@ void CheckAttentionProjection(
                           static_cast<float*>(actual[0]) + 8,
                           static_cast<float*>(actual[1]) + 8,
                           static_cast<__half*>(actual[2]) + 8,
-                          static_cast<__half*>(actual[3]) + 8, 0, position,
+                          static_cast<__half*>(actual[3]) + 8, {}, 0, position,
                           1e7F, 1e-6F, 24, 2560, nullptr, nullptr, yarn))
     throw std::runtime_error("attention fusion accepted an empty batch");
+  // q8_0 caches: the fused epilogue stores the blocks PrepareAttention does,
+  // and leaves the guards around them.
+  const std::size_t code_bytes = std::size_t(start + batch) * 512 + 64;
+  const std::size_t scale_bytes = code_bytes / 32 * sizeof(__half);
+  const auto q8_rows = [&] {
+    return q::KvQ8Rows{static_cast<std::int8_t*>(buffers.Make(code_bytes)),
+                       static_cast<std::int8_t*>(buffers.Make(code_bytes)),
+                       static_cast<__half*>(buffers.Make(scale_bytes)),
+                       static_cast<__half*>(buffers.Make(scale_bytes))};
+  };
+  const q::KvQ8Rows q8_expected = q8_rows(), q8_actual = q8_rows();
+  if (!q::PrepareAttention(projected, 13312, device_gamma, device_gamma + 256,
+                           static_cast<float*>(expected[0]) + 8,
+                           static_cast<float*>(expected[1]) + 8, nullptr,
+                           nullptr, q8_expected, batch, 24, 2, 256, 64,
+                           position, 1e7F, 1e-6F, nullptr, nullptr, false,
+                           yarn) ||
+      !q::AttentionF16Gemm(weights, input, device_gamma, device_gamma + 256,
+                           static_cast<float*>(actual[0]) + 8,
+                           static_cast<float*>(actual[1]) + 8, nullptr, nullptr,
+                           q8_actual, batch, position, 1e7F, 1e-6F, 24, 2560,
+                           nullptr, vision.rope(), yarn))
+    throw std::runtime_error("q8_0 attention preparation rejected the shape");
+  CheckHip(hipDeviceSynchronize(), "q8_0 attention");
+  const auto same = [](const void* a, const void* b, std::size_t bytes,
+                       const char* what) {
+    std::vector<std::byte> x(bytes), y(bytes);
+    CheckHip(hipMemcpy(x.data(), a, bytes, hipMemcpyDeviceToHost), what);
+    CheckHip(hipMemcpy(y.data(), b, bytes, hipMemcpyDeviceToHost), what);
+    if (x != y)
+      throw std::runtime_error(std::string("q8_0 attention fusion changed ") +
+                               what);
+  };
+  same(expected[0], actual[0], query_bytes, "queries");
+  same(q8_expected.k, q8_actual.k, code_bytes, "key codes");
+  same(q8_expected.v, q8_actual.v, code_bytes, "value codes");
+  same(q8_expected.k_scale, q8_actual.k_scale, scale_bytes, "key scales");
+  same(q8_expected.v_scale, q8_actual.v_scale, scale_bytes, "value scales");
   CheckHip(hipGraphExecDestroy(replay), "attention graph free");
   CheckHip(hipGraphDestroy(graph), "attention graph definition free");
   CheckHip(hipStreamDestroy(stream), "attention stream free");
   std::cout << "fused attention projection yarn=" << yarn.enabled
-            << ": exact against PrepareAttention, including replay\n";
+            << ": exact against PrepareAttention (f16 and q8_0), including "
+               "replay\n";
 }
 
 void CheckHcDownProjection(const void* w, const void* tiled,

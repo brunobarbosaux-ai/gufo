@@ -263,7 +263,9 @@ stored, and the decode, verify and prefill attention kernels read the int8
 rows directly, dequantizing to FP16 as they stage keys and values; the
 attention arithmetic is otherwise the FP16 path's. The default stays `f16`.
 The Qwen3.8 27B takes the option too
-([notes](../qwen3.8-27b/README.md#8-bit-kv-cache)); other models refuse it.
+([notes](../qwen3.8-27b/README.md#8-bit-kv-cache)), and so do Qwen3.8
+Flash-Next and Qwen4 35B-A3B with their own cache layout
+([server defaults](../../server.md)); other models refuse it.
 Only this model's 10 attention layers
 hold KV, so the saving is 2.34 GiB per session at context 262144 (0.59 GiB at
 65536). Prompt-cache entries record the format, so FP16 and Q8 entries are

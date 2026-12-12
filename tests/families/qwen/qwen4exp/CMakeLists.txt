@@ -137,6 +137,14 @@ target_link_libraries(qwen4exp_test_hip INTERFACE
   # The engine's runner implements the extension text API (src/ext/text.cpp).
   gufo_ext_runtime)
 
+add_executable(qwen4exp_kv_q8_ops_test kv_q8_ops_test.cpp)
+target_include_directories(qwen4exp_kv_q8_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_kv_q8_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.kv_q8_ops COMMAND qwen4exp_kv_q8_ops_test)
+set_tests_properties(qwen4exp.kv_q8_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+add_dependencies(qwen4exp_tests qwen4exp_kv_q8_ops_test)
+
 add_executable(qwen4exp_mtp_ops_test mtp_ops_test.cpp)
 target_include_directories(qwen4exp_mtp_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_mtp_ops_test PRIVATE qwen4exp_test_hip)

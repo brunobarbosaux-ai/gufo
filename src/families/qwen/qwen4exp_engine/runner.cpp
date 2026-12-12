@@ -317,6 +317,13 @@ public:
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
           model_->DecodeConcurrency());
     }
+    // Durable q8_0 K/V entries must never load into an f16 session (or the
+    // reverse); f16 identities stay as before.
+    if (model_->kv_cache_type() == models::qwen4exp::KvCacheType::kQ8_0) {
+      constexpr std::string_view kQ8 = "kv_cache_type=q8_0\n";
+      component_identity_.insert(component_identity_.end(), kQ8.begin(),
+                                 kQ8.end());
+    }
   }
 
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
@@ -992,6 +999,17 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  auto kv_cache_type = KvCacheType::kF16;
+  if (const auto* kv_option = ext::FindOption<std::string>(
+          options.provider_options, "--kv-cache")) {
+    const auto parsed = ParseKvCacheType(*kv_option);
+    if (!parsed) {
+      if (error)
+        *error = "--kv-cache must be f16 or q8_0, not '" + *kv_option + "'";
+      return nullptr;
+    }
+    kv_cache_type = *parsed;
+  }
   std::string load_error;
   auto model = Model::Load(
       options.model_path,
@@ -1004,6 +1022,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,
+          .kv_cache_type = kv_cache_type,
           .traits = &traits,
           .ops = &ops,
       },

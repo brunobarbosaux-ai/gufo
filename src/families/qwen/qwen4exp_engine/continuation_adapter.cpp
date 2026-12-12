@@ -4,6 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <functional>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/snapshot_copy.hpp>
 #include <mutex>
@@ -27,14 +28,20 @@ void Check(hipError_t result) {
 bool Draft(ContinuationPart part) {
   return part == ContinuationPart::kDraftKey ||
          part == ContinuationPart::kDraftValue ||
+         part == ContinuationPart::kDraftKeyScale ||
+         part == ContinuationPart::kDraftValueScale ||
          part == ContinuationPart::kDraftPooledKeys ||
          part == ContinuationPart::kDraftRawKeys ||
          part == ContinuationPart::kDraftResidual;
 }
+// Rows a YaRN session holds in its own rotation (q8_0 key scales change with
+// their codes).
 bool RotatedKeys(ContinuationPart part) {
   return part == ContinuationPart::kKey ||
+         part == ContinuationPart::kKeyScale ||
          part == ContinuationPart::kPooledKeys ||
          part == ContinuationPart::kDraftKey ||
+         part == ContinuationPart::kDraftKeyScale ||
          part == ContinuationPart::kDraftPooledKeys;
 }
 bool Pool(ContinuationPart part) {
@@ -256,7 +263,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
           mode == core::SessionMode::kSpeculative && model_ &&
                   model_->HasDflash2()
               ? model_->dflash_->WindowBytes()
-              : 0),
+              : 0,
+          model_ ? model_->kv_cache_type() : KvCacheType::kF16),
       identity_(std::move(identity)) {
   if ((mode != core::SessionMode::kAutoregressive &&
        mode != core::SessionMode::kSpeculative) ||
@@ -277,6 +285,9 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   put(model_->executor_->max_speculative());
   put(model_->PrefillCapacity());
   put(model_->DecodeConcurrency());
+  // q8_0 K/V rows are a different payload; f16 identities stay unchanged.
+  if (model_->kv_cache_type() == KvCacheType::kQ8_0)
+    put(8);
   for (const auto& component : layout_.Components())
     descriptors_.push_back(component.descriptor);
   if (int device = 0; hipGetDevice(&device) == hipSuccess)
@@ -426,19 +437,30 @@ const ContinuationComponent& ContinuationAdapter::Component(
 void* ContinuationAdapter::RowData(
     State& state, const ContinuationComponent& component) const {
   auto& native = state.CaptureState();
+  const bool q8 = model_->kv_cache_type() == KvCacheType::kQ8_0;
   switch (component.part) {
     case ContinuationPart::kTokens:
       return state.session->tokens_.data();
     case ContinuationPart::kKey:
-      return native.attention_[component.layer].k_cache;
+      return q8 ? static_cast<void*>(native.attention_[component.layer].k_q8)
+                : native.attention_[component.layer].k_cache;
     case ContinuationPart::kValue:
-      return native.attention_[component.layer].v_cache;
+      return q8 ? static_cast<void*>(native.attention_[component.layer].v_q8)
+                : native.attention_[component.layer].v_cache;
+    case ContinuationPart::kKeyScale:
+      return native.attention_[component.layer].k_scale;
+    case ContinuationPart::kValueScale:
+      return native.attention_[component.layer].v_scale;
     case ContinuationPart::kPooledKeys:
       return native.attention_[component.layer].block_k;
     case ContinuationPart::kDraftKey:
-      return native.mtp_.k_cache;
+      return q8 ? static_cast<void*>(native.mtp_.k_q8) : native.mtp_.k_cache;
     case ContinuationPart::kDraftValue:
-      return native.mtp_.v_cache;
+      return q8 ? static_cast<void*>(native.mtp_.v_q8) : native.mtp_.v_cache;
+    case ContinuationPart::kDraftKeyScale:
+      return native.mtp_.k_scale;
+    case ContinuationPart::kDraftValueScale:
+      return native.mtp_.v_scale;
     case ContinuationPart::kDraftPooledKeys:
       return native.mtp_.block_k;
     default:
@@ -449,21 +471,40 @@ void* ContinuationAdapter::RowData(
 gufo::mem::Region* ContinuationAdapter::KvRegion(
     State& state, const ContinuationComponent& component) const {
   auto& native = *state.session->session_;
-  const bool value = component.part == ContinuationPart::kValue ||
-                     component.part == ContinuationPart::kDraftValue;
+  // Region order per K/V cache: keys, values, then with q8_0 the key and
+  // value scales.
+  const auto slot = [](ContinuationPart part) -> std::optional<std::size_t> {
+    switch (part) {
+      case ContinuationPart::kKey:
+      case ContinuationPart::kDraftKey:
+        return 0;
+      case ContinuationPart::kValue:
+      case ContinuationPart::kDraftValue:
+        return 1;
+      case ContinuationPart::kKeyScale:
+      case ContinuationPart::kDraftKeyScale:
+        return 2;
+      case ContinuationPart::kValueScale:
+      case ContinuationPart::kDraftValueScale:
+        return 3;
+      default:
+        return std::nullopt;
+    }
+  }(component.part);
+  const std::size_t per_cache =
+      model_->kv_cache_type() == KvCacheType::kQ8_0 ? 4 : 2;
   if (component.part == ContinuationPart::kDraftPooledKeys)
     return native.mtp_pooled_regions_.size() == 1
                ? native.mtp_pooled_regions_[0].get()
                : nullptr;
-  if (component.part == ContinuationPart::kDraftKey ||
-      component.part == ContinuationPart::kDraftValue)
-    return native.mtp_kv_regions_.size() == 2
-               ? native.mtp_kv_regions_[value].get()
+  if (slot && Draft(component.part))
+    return native.mtp_kv_regions_.size() == per_cache
+               ? native.mtp_kv_regions_[*slot].get()
                : nullptr;
   const bool pooled = component.part == ContinuationPart::kPooledKeys;
-  if (component.part != ContinuationPart::kKey && !value && !pooled)
+  if (!slot && !pooled)
     return nullptr;
-  // Per attention layer, in layer order: keys and values, and pooled keys.
+  // Per attention layer, in layer order: the K/V regions, and pooled keys.
   const auto& config = model_->config();
   std::size_t layers = 0;
   for (std::uint32_t layer = 0; layer < component.layer; ++layer)
@@ -472,7 +513,7 @@ gufo::mem::Region* ContinuationAdapter::KvRegion(
     return layers < native.pooled_regions_.size()
                ? native.pooled_regions_[layers].get()
                : nullptr;
-  const auto index = 2 * layers + value;
+  const auto index = per_cache * layers + *slot;
   return index < native.kv_regions_.size() ? native.kv_regions_[index].get()
                                            : nullptr;
 }
@@ -926,25 +967,47 @@ void ContinuationAdapter::CopyNativeKeys(
     gufo::hip::TransferStream& transfer) const {
   const auto stream = transfer.Native();
   const bool draft = Draft(component.part);
-  const auto* rows = reinterpret_cast<const __half*>(
-      component.part == ContinuationPart::kKey
-          ? native.attention_[component.layer].k_cache
-      : component.part == ContinuationPart::kPooledKeys
-          ? native.attention_[component.layer].block_k
-      : component.part == ContinuationPart::kDraftKey ? native.mtp_.k_cache
-                                                      : native.mtp_.block_k);
   const auto* rope = draft ? native.vision_input_.rope()
                            : native.attention_[component.layer].rope;
-  const auto copy = [&](__half* destination) {
-    model_->executor_->CopyNativeKeys(
-        native, rows, static_cast<std::uint32_t>(first),
-        static_cast<std::uint32_t>(end - first), Pool(component.part), rope,
-        destination, stream, draft);
-  };
+  const auto row_first = static_cast<std::uint32_t>(first);
+  const auto rows = static_cast<std::uint32_t>(end - first);
+  std::function<void(void*)> copy;
+  if (model_->kv_cache_type() == KvCacheType::kQ8_0 && !Pool(component.part)) {
+    // Codes or scales of q8_0 keys; the kernel requantizes both, and each
+    // capture keeps the plane it asked for.
+    const std::int8_t* codes =
+        draft ? native.mtp_.k_q8 : native.attention_[component.layer].k_q8;
+    const __half* key_scales = draft
+                                   ? native.mtp_.k_scale
+                                   : native.attention_[component.layer].k_scale;
+    const bool scales = component.part == ContinuationPart::kKeyScale ||
+                        component.part == ContinuationPart::kDraftKeyScale;
+    copy = [&, codes, key_scales, scales](void* destination) {
+      if (!model_->executor_->CopyNativeKeysQ8(
+              native, codes, key_scales, row_first, rows, rope,
+              scales ? nullptr : static_cast<std::int8_t*>(destination),
+              scales ? static_cast<__half*>(destination) : nullptr, stream,
+              draft))
+        throw std::runtime_error("qwen4exp q8_0 key capture is unsupported");
+    };
+  } else {
+    const auto* source = reinterpret_cast<const __half*>(
+        component.part == ContinuationPart::kKey
+            ? native.attention_[component.layer].k_cache
+        : component.part == ContinuationPart::kPooledKeys
+            ? native.attention_[component.layer].block_k
+        : component.part == ContinuationPart::kDraftKey ? native.mtp_.k_cache
+                                                        : native.mtp_.block_k);
+    copy = [&, source](void* destination) {
+      model_->executor_->CopyNativeKeys(
+          native, source, row_first, rows, Pool(component.part), rope,
+          static_cast<__half*>(destination), stream, draft);
+    };
+  }
   void* mapped{};
   if (hipHostGetDevicePointer(&mapped, bytes.data(), 0) == hipSuccess &&
       mapped) {
-    copy(static_cast<__half*>(mapped));
+    copy(mapped);
     Check(hipGetLastError());
     return;
   }
@@ -952,7 +1015,7 @@ void ContinuationAdapter::CopyNativeKeys(
   (void)hipGetLastError();
   void* staging{};
   Check(hipMalloc(&staging, bytes.size()));
-  copy(static_cast<__half*>(staging));
+  copy(staging);
   const auto copied = hipMemcpyAsync(bytes.data(), staging, bytes.size(),
                                      hipMemcpyDeviceToHost, stream);
   // Only this transfer must settle before its staging allocation is freed.

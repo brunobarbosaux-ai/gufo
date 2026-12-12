@@ -103,6 +103,45 @@ void Check(bool mtp) {
   Require(layout.PrivateBytes() - no_ple_layout.PrivateBytes() == 368640,
           "PLE history inventory is incorrect");
 }
+
+// q8_0 K/V: per attention layer and token, 512 int8 codes and 16 f16 scales
+// for each of K and V (1088 bytes instead of 2048); private state is unchanged.
+void CheckQ8(bool mtp) {
+  const auto c = ProductionGeometry();
+  const qfn::ContinuationLayout f16(c, mtp, 100000, 8);
+  const qfn::ContinuationLayout q8(c, mtp, 100000, 8, 0,
+                                   qfn::KvCacheType::kQ8_0);
+  Require(q8.Components().size() == f16.Components().size() + (mtp ? 26 : 24),
+          "q8_0 layout omitted a scale plane");
+  Require(q8.PrivateBytes() == f16.PrivateBytes(),
+          "q8_0 changed private state");
+  const std::uint32_t target = 32768;
+  const std::uint32_t draft = mtp ? target - 1 : 0;
+  const auto expected =
+      std::size_t{target} * (25348 - 12 * (2048 - 1088)) +
+      (mtp ? std::size_t{draft} * 1088 + std::size_t{draft / 4} * 256 : 0);
+  Require(q8.RowBytes(target, draft, target / 4, draft / 4) == expected,
+          "q8_0 row bytes differ from independent geometry");
+  std::map<qfn::ContinuationPart, std::size_t> rows;
+  for (const auto& component : q8.Components())
+    rows[component.part] = component.descriptor.row_bytes;
+  Require(rows[qfn::ContinuationPart::kKey] == 512 &&
+              rows[qfn::ContinuationPart::kValue] == 512 &&
+              rows[qfn::ContinuationPart::kKeyScale] == 32 &&
+              rows[qfn::ContinuationPart::kValueScale] == 32,
+          "q8_0 rows are not split into codes and scales");
+  const auto positions = q8.Positions(target, draft, target / 4, draft / 4);
+  for (std::size_t i = 0; i < positions.size(); ++i) {
+    const auto part = q8.Components()[i].part;
+    if (part == qfn::ContinuationPart::kDraftKeyScale ||
+        part == qfn::ContinuationPart::kDraftValueScale)
+      Require(positions[i].valid_rows == draft,
+              "predictor scales lost the predictor frontier");
+    if (part == qfn::ContinuationPart::kKeyScale)
+      Require(positions[i].valid_rows == target,
+              "scales lost the target frontier");
+  }
+}
 void CheckExtendedContext(bool mtp) {
   const auto native = ProductionGeometry();
   Reject([&] {
@@ -189,6 +228,8 @@ int main() {
   try {
     Check(false);
     Check(true);
+    CheckQ8(false);
+    CheckQ8(true);
     for (const auto mtp : {false, true}) {
       CheckExtendedContext(mtp);
       CheckBacking(mtp, 32768, 2, 8ULL << 30, 32, 2 * 32768);

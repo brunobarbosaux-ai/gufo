@@ -7,6 +7,7 @@
 #include <span>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/kv_cache_type.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -36,6 +37,12 @@ enum class ContinuationPart {
   kKeptHidden,
   /// The DFlash2 drafter's context window (Dflash2::WindowHeader and rows).
   kDraftWindow,
+  /// q8_0 KV only: the f16 scales beside kKey/kValue (and the draft block's
+  /// kDraftKey/kDraftValue) codes, one per 32 values.
+  kKeyScale,
+  kValueScale,
+  kDraftKeyScale,
+  kDraftValueScale,
 };
 
 struct ContinuationComponent {
@@ -58,9 +65,11 @@ class ContinuationLayout {
 public:
   /// `draft_window_bytes`: a DFlash2 session's cached drafter window
   /// (Dflash2::WindowBytes()), zero for none.
+  /// `kv`: q8_0 KV rows are int8 codes, with kKeyScale/kValueScale beside.
   ContinuationLayout(const Config&, bool mtp, std::uint32_t context,
                      std::uint32_t kept_rows,
-                     std::size_t draft_window_bytes = 0);
+                     std::size_t draft_window_bytes = 0,
+                     KvCacheType kv = KvCacheType::kF16);
   [[nodiscard]] std::span<const ContinuationComponent> Components() const {
     return components_;
   }

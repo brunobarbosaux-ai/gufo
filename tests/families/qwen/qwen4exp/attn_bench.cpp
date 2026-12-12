@@ -164,7 +164,7 @@ int main(int argc, char** argv) try {
     }
     float* d_out = Upload(std::vector<float>(q_count));
     const auto run = [&] {
-      if (!q::WmmaCausalAttention(d_q, d_gate, d_k, d_v, d_mask, mask_words,
+      if (!q::WmmaCausalAttention(d_q, d_gate, d_k, d_v, {}, d_mask, mask_words,
                                   d_out, tokens, start_pos, kHeads, kKvHeads,
                                   kDim, kRatio, nullptr))
         throw std::runtime_error("attention rejected the geometry");
