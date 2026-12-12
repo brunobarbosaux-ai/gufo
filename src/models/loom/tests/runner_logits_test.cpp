@@ -5,7 +5,16 @@
 #include <gufo/ext/platform/os_info.hpp>
 #include <iostream>
 
-#include "../loom_runner.cpp"  // the runner's types live in an anonymous namespace
+// The runner's types live in an anonymous namespace, so the test compiles it
+// itself. Its two registration functions get test-only names: the test also
+// links gufo_loom, and a link that pulls loom_runner.o from that archive (an
+// all-extensions ld.lld build does) would otherwise define them twice.
+#define loom_text_provider_register \
+  loom_runner_logits_test_text_provider_register
+#define loom_register loom_runner_logits_test_register
+#include "../loom_runner.cpp"
+#undef loom_register
+#undef loom_text_provider_register
 #include "fake_embed.hpp"
 
 using namespace gufo;
