@@ -78,9 +78,39 @@ fi
 # The test phase: a GPU window.
 stopped=()
 server=
+gtt_file=$(ls /sys/class/drm/card*/device/mem_info_gtt_used 2>/dev/null | head -1)
+gtt_base=
+gtt() { cat "$gtt_file" 2>/dev/null || echo 0; }
+# Waits, up to 3 minutes, until no process holds /dev/kfd and GTT use is back
+# within 1 GiB of its level when the window opened. Loading a model while the
+# previous process's GPU memory is still being torn down wedged the 890M on
+# 2026-12-12 (MES ring buffer full; only a reboot recovered it).
+gpu_released() {
+  for _ in $(seq 1 90); do
+    if ! fuser -s /dev/kfd 2>/dev/null &&
+      { [ -z "$gtt_base" ] || [ "$(gtt)" -le $((gtt_base + 1073741824)) ]; }; then
+      return 0
+    fi
+    sleep 2
+  done
+  log "the GPU was not released after 3 minutes (/dev/kfd held by:$(fuser /dev/kfd 2>/dev/null), GTT $(($(gtt) >> 20)) MiB)"
+  return 1
+}
+stop_server() {  # SIGTERM, then SIGKILL after a minute; always reaps it
+  [ -n "$server" ] || return 0
+  kill "$server" 2>/dev/null
+  for _ in $(seq 1 30); do
+    kill -0 "$server" 2>/dev/null || break
+    sleep 2
+  done
+  kill -9 "$server" 2>/dev/null
+  wait "$server" 2>/dev/null
+  server=
+}
 restore() {
-  [ -n "$server" ] && kill "$server" 2>/dev/null
+  stop_server
   [ ${#stopped[@]} -gt 0 ] || return 0
+  gpu_released || log "starting the serving units anyway"
   log "starting ${stopped[*]}"
   sudo -n systemctl --no-block start "${stopped[@]}"
 }
@@ -104,8 +134,9 @@ if [ ${#stopped[@]} -gt 0 ]; then
     systemctl is-active --quiet "${stopped[@]}" || break
     sleep 2
   done
-  sleep 10
+  gpu_released
 fi
+gtt_base=$(gtt)
 
 measure() {  # label gufo model [serve args...]; output greedy-<label>.json
   local label=$1 gufo=$2 model=$3
@@ -125,10 +156,8 @@ measure() {  # label gufo model [serve args...]; output greedy-<label>.json
   else
     log "$label: the server did not come up"
   fi
-  kill "$server" 2>/dev/null
-  wait "$server" 2>/dev/null
-  server=
-  sleep 10
+  stop_server
+  gpu_released
 }
 
 mtp=(--speculative mtp)
