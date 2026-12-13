@@ -2615,12 +2615,16 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
         projection_head < gated_rows && (projection_head % 2) == 1;
     const unsigned head = projection_head < gated_rows ? projection_head / 2
                                                        : projection_head % 2;
+    // Each pass writes token tile 0 and shifts the next one down. With the
+    // q8_0 store the loop body is past LLVM's full-unroll size limit, and a
+    // rolled loop over acc[.][j] indexes acc at run time, which moves it to
+    // scratch (544 bytes per lane); constant indices keep it in registers.
 #pragma unroll
     for (int j = 0; j < kWaveTokTiles; ++j) {
 #pragma unroll
       for (int l = 0; l < 8; ++l) {
-        tile[sub_lane * stride + 2 * l + half_id] = acc[0][j][l];
-        tile[sub_lane * stride + 16 + 2 * l + half_id] = acc[1][j][l];
+        tile[sub_lane * stride + 2 * l + half_id] = acc[0][0][l];
+        tile[sub_lane * stride + 16 + 2 * l + half_id] = acc[1][0][l];
       }
       __syncthreads();
 #pragma unroll
@@ -2694,6 +2698,11 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
         }
       }
       __syncthreads();
+#pragma unroll
+      for (int t = 0; t + 1 < kWaveTokTiles; ++t) {
+        acc[0][t] = acc[0][t + 1];
+        acc[1][t] = acc[1][t + 1];
+      }
     }
     return;
   }
