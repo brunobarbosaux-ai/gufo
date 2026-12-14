@@ -9,8 +9,8 @@
   "headroom_gib": 4,
   "margin_gib": 1,
   "tiers": [
-    {"name": "96 GB", "budget_gib": 88, "confirmed": false,
-     "note": "pending confirmation on #97 from a 96 GB owner"},
+    {"name": "96 GB", "budget_gib": 88, "confirmed": true,
+     "note": "GTT limit of a 96 GB Strix Halo, confirmed by its owner on #97"},
     {"name": "128 GB", "budget_gib": 120, "confirmed": true,
      "note": "GPU-usable memory on Athena (128 GB Strix Halo)"}
   ]

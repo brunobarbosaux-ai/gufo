@@ -183,10 +183,19 @@ class TableTest(unittest.TestCase):
         text = table.render(out)
         self.assertIn('| `flint` | 0.5.0 | B |', text)
         self.assertIn('not-certified: does not build on Gufo v0.40+', text)
-        self.assertIn('Max ctx @ 96 GB*', text)
-        self.assertIn('pending confirmation', text)
+        self.assertIn('Max ctx @ 96 GB |', text)
+        self.assertNotIn('pending confirmation', text)
         self.assertIn('3080 / 1862', text)
         self.assertIn('failed: MTP output differs from plain decoding', text)
+
+    def test_render_marks_an_unconfirmed_tier(self):
+        config = json.loads(json.dumps(CONFIG))
+        config['tiers'][0].update(confirmed=False, note='pending confirmation on #97 from a 96 GB owner')
+        with Repo() as repo:
+            out = lock.build(repo, 'v0.41.0-strycast.2', 'HEAD', config, DECLARED, INDEX, results(), fetch=False)
+        text = table.render(out)
+        self.assertIn('Max ctx @ 96 GB*', text)
+        self.assertIn('96 GB budget of 88 GiB is pending confirmation', text)
 
     def test_render_without_results(self):
         with Repo() as repo:
