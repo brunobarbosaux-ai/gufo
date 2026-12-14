@@ -27,6 +27,8 @@ from pathlib import Path
 
 GIB = 1 << 30
 DOC = 'https://github.com/slimsami/strycast/blob/main/docs/internal/strycast-distribution.md'
+# The architecture a tier's budget describes when config.json doesn't say.
+TIER_ARCH = 'gfx1151'
 
 
 def headroom(entry, headroom_gib, margin_gib):
@@ -122,17 +124,25 @@ def extension_rows(lock):
     return lines
 
 
+def join_and(items):
+    return items[0] if len(items) == 1 else ', '.join(items[:-1]) + ' and ' + items[-1]
+
+
 def model_rows(lock):
     tiers = lock['tiers']
     header = (['Model / quant', 'Path', 'File GiB', 'Load GiB', 'KV KiB/token']
               + [tier_header(tier) for tier in tiers]
               + ['pp 0/32K', 'tg AR 0/32K', 'tg draft 0/32K', 'Gates', 'Status'])
     lines = ['| ' + ' | '.join(header) + ' |', '|' + '---|' * len(header)]
-    for entry in sorted(lock['models'], key=lambda e: (e['path'], e['model'], e['quant'], e.get('variant', ''), e.get('arch', ''))):
+    order = lambda e: (e['path'], e['model'], e['quant'], e.get('variant', ''),  # noqa: E731
+                       e.get('arch', TIER_ARCH) != TIER_ARCH, e.get('arch', ''))
+    for entry in sorted(lock['models'], key=order):
         kv = entry.get('kv_bytes_per_token')
         contexts = [context_cell(max_context(entry, tier['budget_gib'], lock['headroom_gib'],
                                              lock.get('margin_gib')),
-                                 entry.get('native_context')) for tier in tiers]
+                                 entry.get('native_context'))
+                    if entry.get('arch', TIER_ARCH) == tier.get('arch', TIER_ARCH) else '–'
+                    for tier in tiers]
         draft = speed_cell(entry, 'tg_draft')
         if draft != '–' and entry.get('draft'):
             draft += f" ({entry['draft']})"
@@ -168,8 +178,12 @@ def render(lock, doc=DOC):
     nightly = lock.get('nightly')
     if lock['models']:
         out += ['### Per-quant table', '']
-        if nightly:
-            out += [f"Measured by the nightly run `{nightly['run']}` on {nightly['host']}.", '']
+        runs = lock.get('nightly_runs') or ([nightly] if nightly else [])
+        if runs:
+            out += ['Measured by the nightly run' + ('s ' if len(runs) > 1 else ' ')
+                    + join_and([f"`{run['run']}` on {run['host']}"
+                                + (f" ({run['arch']})" if len(runs) > 1 and run.get('arch') else '')
+                                for run in runs]) + '.', '']
         out += model_rows(lock)
         out += ['', f"One session, with the draft model loaded where the row has one. Max context = largest context "
                     "whose KV fits the tier's GPU memory budget "
@@ -177,6 +191,11 @@ def render(lock, doc=DOC):
                     f"plus {lock.get('margin_gib', 0)} GiB ({lock['headroom_gib']} GiB in all where no peak was "
                     'measured); '
                     'speeds in tokens/s at depth 0 and 32K.']
+        other = sorted({entry.get('arch', TIER_ARCH) for entry in lock['models']}
+                       - {tier.get('arch', TIER_ARCH) for tier in lock['tiers']})
+        if other:
+            out.append(f"Rows on {', '.join(other)} show the memory measured on that host; the memory tiers are "
+                       f"{TIER_ARCH} (Strix Halo) budgets, so their max-context cells are left empty.")
         for tier in lock['tiers']:
             if not tier.get('confirmed'):
                 out.append(f"\\* {tier['name']} budget of {tier['budget_gib']} GiB is {tier['note']}.")

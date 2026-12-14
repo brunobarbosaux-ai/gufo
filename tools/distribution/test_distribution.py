@@ -16,6 +16,7 @@ sys.path.insert(0, str(HERE))
 
 import arm  # noqa: E402
 import lock  # noqa: E402
+import supported  # noqa: E402
 import table  # noqa: E402
 
 CONFIG = json.loads((HERE / 'config.json').read_text())
@@ -64,6 +65,14 @@ class Repo:
 
 def results():
     return lock.load_results(RESULTS_PATH)
+
+
+def gfx1150_results():
+    """The fixture's first path A entry as the gfx1150 row would report it."""
+    base = results()
+    entry = dict(next(entry for entry in base['entries'] if entry['path'] == 'A'), arch='gfx1150')
+    return {'schema': lock.RESULTS_SCHEMA, 'gufo': base['gufo'], 'entries': [entry],
+            'nightly': {'run': '2026-12-15-abcdef12', 'host': 'hermes', 'commit': 'abc', 'arch': 'gfx1150'}}
 
 
 class LockTest(unittest.TestCase):
@@ -197,6 +206,22 @@ class TableTest(unittest.TestCase):
         self.assertIn('Max ctx @ 96 GB*', text)
         self.assertIn('96 GB budget of 88 GiB is pending confirmation', text)
 
+    def test_render_with_a_second_host(self):
+        merged = lock.merge_results([results(), gfx1150_results()])
+        self.assertEqual(len(merged['entries']), len(results()['entries']) + 1)
+        with Repo() as repo:
+            out = lock.build(repo, 'v0.41.0-strycast.2', 'HEAD', CONFIG, DECLARED, INDEX, merged, fetch=False)
+        self.assertEqual([run['host'] for run in out['nightly_runs']], [results()['nightly']['host'], 'hermes'])
+        text = table.render(out)
+        self.assertIn('`2026-12-15-abcdef12` on hermes (gfx1150)', text)
+        row = next(line for line in text.splitlines() if ' on gfx1150 |' in line)
+        # The tiers are Strix Halo budgets: no max context for a gfx1150 row.
+        cells = [cell.strip() for cell in row.strip('|').split('|')]
+        self.assertEqual(cells[5:5 + len(CONFIG['tiers'])], ['–'] * len(CONFIG['tiers']))
+        self.assertIn('Rows on gfx1150 show the memory measured on that host', text)
+        # One host alone renders as before.
+        self.assertEqual(lock.merge_results([results(), None]), results())
+
     def test_render_without_results(self):
         with Repo() as repo:
             out = lock.build(repo, 'v0.41.0-strycast.2', 'HEAD', CONFIG, DECLARED, INDEX, None, fetch=False)
@@ -210,7 +235,7 @@ class ReleaseSectionTest(unittest.TestCase):
 
     NOTES = 'Strycast on Gufo v0.41.0.\n'
 
-    def section(self, repo, results_path):
+    def section(self, repo, results_path, *more):
         release = repo / 'release'
         release.mkdir(exist_ok=True)
         (release / 'notes.md').write_text(self.NOTES)
@@ -218,7 +243,8 @@ class ReleaseSectionTest(unittest.TestCase):
         env = {'PATH': '/usr/bin:/bin', 'GITHUB_STEP_SUMMARY': str(repo / 'summary.md'),
                'DISTRIBUTION_INDEX': str(HERE / 'testdata' / 'index.json'), 'DISTRIBUTION_NO_FETCH': '1'}
         done = subprocess.run(['bash', str(HERE / 'release-section.sh'), 'v0.41.0-strycast.2', 'HEAD',
-                               str(results_path), str(release), 'https://example.invalid/distribution.md'],
+                               str(results_path), str(release), 'https://example.invalid/distribution.md',
+                               *map(str, more)],
                               cwd=repo, env=env, capture_output=True, text=True)
         self.assertEqual(done.returncode, 0, done.stderr)
         return release, done
@@ -232,6 +258,15 @@ class ReleaseSectionTest(unittest.TestCase):
             self.assertTrue((release / 'distribution.json').exists())
             self.assertIn('distribution.json', (release / 'SHA256SUMS').read_text())
             self.assertFalse((release / 'distribution.md').exists())
+
+    def test_with_a_second_host(self):
+        with Repo() as repo:
+            extra = repo / 'gfx1150.json'
+            extra.write_text(json.dumps(gfx1150_results()))
+            release, _ = self.section(repo, RESULTS_PATH, extra, repo / 'missing.json')
+            lock_data = json.loads((release / 'distribution.json').read_text())
+            self.assertIn('gfx1150', {entry.get('arch') for entry in lock_data['models']})
+            self.assertEqual(len(lock_data['nightly_runs']), 2)
 
     def test_without_results(self):
         with Repo() as repo:
@@ -346,6 +381,17 @@ class ArmTest(unittest.TestCase):
         names = [arm.entry_name(spec) + spec.get('extension', '') for spec in plan['entries']]
         self.assertEqual(len(names), len(set(names)))
 
+    def test_archs(self):
+        self.assertEqual(arm.entry_archs({'path': 'A'}), ['gfx1151'])
+        self.assertEqual(arm.entry_archs({'path': 'A', 'archs': ['gfx1151', 'gfx1150']}), ['gfx1151', 'gfx1150'])
+        plan = json.loads((HERE / 'arm.json').read_text())
+        for spec in plan['entries']:
+            self.assertTrue(set(arm.entry_archs(spec)) <= {'gfx1151', 'gfx1150'}, spec)
+            # Path B builds stock Gufo, which only the Strix Halo nightly does.
+            if spec['path'] == 'B':
+                self.assertEqual(arm.entry_archs(spec), ['gfx1151'])
+        self.assertTrue(any('gfx1150' in arm.entry_archs(spec) for spec in plan['entries']))
+
     def test_variant(self):
         spec = {'path': 'A', 'model': 'Qwen3.8-Flash-Next', 'quant': 'UD-IQ4_XS', 'variant': 'DFlash2'}
         self.assertEqual(arm.entry_name(spec), 'A Qwen3.8-Flash-Next UD-IQ4_XS DFlash2')
@@ -423,6 +469,45 @@ class ArmTest(unittest.TestCase):
         self.assertTrue(entry['draft_matches_ar'])
         self.assertEqual(plain['kv_bytes_per_token'], 1024)
         self.assertNotIn('memory_ar', plain)
+
+
+class SupportedTest(unittest.TestCase):
+    PLAN = {'entries': [
+        {'path': 'A', 'model': 'M', 'quant': 'Q4', 'gguf': 'X', 'draft': {'mode': 'mtp'}},
+        {'path': 'A', 'model': 'M', 'quant': 'Q4', 'variant': 'DFlash2', 'gguf': 'X',
+         'archs': ['gfx1151', 'gfx1150'], 'draft': {'mode': 'dflash2', 'model': 'D'}},
+        {'path': 'A', 'model': 'M', 'quant': 'Q4', 'variant': '8-bit KV', 'kv': 'q8_0', 'gguf': 'X'},
+        {'path': 'A', 'model': 'M', 'quant': 'IQ4', 'weights': 'Dynamic 3.1', 'gguf': 'Y'},
+        {'path': 'B', 'extension': 'ext', 'model': 'M', 'quant': 'Q4', 'gguf': 'X'},
+    ]}
+
+    def test_rows(self):
+        rows = list(supported.rows(self.PLAN))
+        self.assertEqual([(row['quant'], row['build'], row['kv']) for row in rows],
+                         [('Q4', 'Strycast', 'f16'), ('Q4', 'Strycast', '8-bit (`q8_0`)'),
+                          ('IQ4 (Dynamic 3.1)', 'Strycast', 'f16'), ('Q4', 'stock Gufo + `ext`', 'f16')])
+        self.assertEqual(rows[0]['decoding'], 'AR, MTP, DFlash2')
+        self.assertEqual(rows[0]['archs'], 'Strix Halo (gfx1151), Strix Point (gfx1150)')
+        self.assertEqual(rows[1]['decoding'], 'AR')
+        self.assertEqual(rows[1]['archs'], 'Strix Halo (gfx1151)')
+
+    def test_write_and_check(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            readme, plan = Path(tmp, 'README.md'), Path(tmp, 'arm.json')
+            plan.write_text(json.dumps(self.PLAN))
+            readme.write_text(f'# Title\n\n{supported.BEGIN}\nstale\n{supported.END}\n\nAfter.\n')
+            args = ['--readme', str(readme), '--plan', str(plan)]
+            self.assertEqual(supported.main([*args, '--check']), 1)
+            self.assertEqual(supported.main([*args, '--write']), 0)
+            self.assertEqual(supported.main([*args, '--check']), 0)
+            text = readme.read_text()
+            self.assertTrue(text.startswith('# Title\n\n') and text.endswith('\n\nAfter.\n'))
+            self.assertIn('| M | IQ4 (Dynamic 3.1) | Strycast | AR | f16 | Strix Halo (gfx1151) |', text)
+            readme.write_text('# No markers\n')
+            self.assertEqual(supported.main([*args, '--check']), 1)
+
+    def test_readme_is_current(self):
+        self.assertEqual(supported.main(['--check']), 0)
 
 
 if __name__ == '__main__':

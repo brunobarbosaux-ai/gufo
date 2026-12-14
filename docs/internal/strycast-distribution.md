@@ -35,9 +35,10 @@ installed is what Strycast tested.
 
 An extension release is **certified** for one Strycast release when the
 nightly run that tested that release's commit ran these checks on it, on Strix
-Halo (`gfx1151`). Strix Point (`gfx1150`) isn't checked yet: the gfx1150 row
-of the nightly tests the Strycast build only, so certification says nothing
-about extensions on Strix Point.
+Halo (`gfx1151`). Strix Point (`gfx1150`) isn't checked for extensions: the
+gfx1150 row of the nightly tests the Strycast build only, so certification says
+nothing about extensions on Strix Point. That row does measure its Strycast
+entries for the per-quant table.
 
 The checks:
 
@@ -73,6 +74,15 @@ memory: weights, KV per token, and the working memory the nightly saw while
 serving a 32K-token request, plus a 1 GiB margin (`tools/distribution/config.json`). The
 prompt cache in host RAM (`--cache-ram-bytes`) comes out of the same memory
 and isn't counted.
+
+Rows marked "on gfx1150" come from the Strix Point row of the nightly, on a
+Radeon 890M host. They show that host's measured memory and speed; the 96 and
+128 GB columns are Strix Halo budgets, so those rows leave them empty.
+
+The README's [Supported quants](../../README.md#supported-quants) list shows
+the same entries without numbers. Both come from
+[`tools/distribution/arm.json`](../../tools/distribution/arm.json), the one
+list of what the nightly tests.
 
 ## The experiment and when it ends
 

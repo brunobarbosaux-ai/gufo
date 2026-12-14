@@ -85,7 +85,7 @@ The same night, a Radeon 890M (gfx1150) host runs a short check of the same
 `staging` commit with [`gfx1150.sh`](gfx1150.sh). CI builds no gfx1150
 bundle, so the host builds `gufo` for gfx1150 itself, at `staging` and at
 `main`, in a CPU-only bench-queue job beside production. A second job then
-stops the host's serving units for about 10 minutes and, on one session with
+stops the host's serving units for about 25 minutes and, on one session with
 a 64K context, serves:
 
 - Qwen4 35B-A3B UD-Q4_K_XL with MTP on both builds, and without MTP on
@@ -104,9 +104,18 @@ tokens) greedily ([`served_requests.py`](served_requests.py)).
   (a drop is measured once more on both builds and the better value counts);
 - a server log shows an HSA dispatch error.
 
+Last, in the same window, it runs the distribution arm's gfx1150 entries
+(`archs` in [`arm.json`](../distribution/arm.json)) on the `staging` build:
+`arm.py --arch gfx1150` measures them as on Athena and writes
+`distribution-results.json`. Like on Athena, the arm never changes the row's
+result.
+
 Its launcher sets the `nightly/gfx1150` status and posts its own comment on
 an open promotion PR. The row is informational: it neither labels the PR nor
-publishes the nightly pre-release.
+publishes the nightly pre-release. It only attaches the arm's results to that
+pre-release as `distribution-results-gfx1150.json`, replacing the previous
+night's; the release workflow merges them into the per-quant table when they
+are for the tree it releases.
 
 ## Host settings
 
@@ -121,6 +130,8 @@ picks some of `gpu_tests`, `functional`, `benchmarks` and `distribution`.
 | `Q35_Q4`, `Q35_Q6`, `Q35_Q8`, `Q35_Q4KM`, `Q35_DRAFT` | Qwen3.6 35B-A3B files and its DFlash2 draft, as in its guide |
 | `ORNITH_GGUF` | Ornith 1.5 122B Q4_K_M |
 | `QWEN27_GGUF`, `QWEN27_DFLASH` | Qwen3.8 27B UD-Q4_K_XL and its DFlash2 draft |
+| `QWEN27_Q8_GGUF` | Qwen3.8 27B UD-Q8_K_XL, for the distribution arm |
+| `QWEN4_GGUF` | Qwen4 35B-A3B UD-Q4_K_XL (first shard), for the distribution arm |
 | `FLASH_NEXT_GGUF`, `FLASH_NEXT_MTP` | Qwen3.8 Flash-Next UD-Q4_K_XL (first shard) and its shared Q8_0 MTP head |
 | `EMBEDDING_ROOT`, `ASR_ROOT` | Embedding Gemma 2 and Qwen3 ASR snapshots |
 | `FUNCTIONAL_ASSETS` | JSON mapping each `tests/functional/devlab.json` asset to its directory |
@@ -139,6 +150,6 @@ picks some of `gpu_tests`, `functional`, `benchmarks` and `distribution`.
 | `ROCM_PATH` | ROCm 10.1 with the gfx1150 BLAS libraries (AMD's packages) |
 | `XILINX_XRT` | Optional XRT prefix for the NPU backend's headers and libraries |
 | `QWEN4_GGUF` | First shard of Qwen4 35B-A3B UD-Q4_K_XL |
-| `Q35_GGUF` | Qwen3.6 35B-A3B UD-Q4_K_XL |
+| `Q35_GGUF` | Qwen3.6 35B-A3B UD-Q4_K_XL (also the distribution arm's `Q35_Q4` unless that is set) |
 | `Q35_DRAFT` | Its DFlash2 draft |
 | `SERVING_UNITS` | A command printing the serving units to stop during the window |

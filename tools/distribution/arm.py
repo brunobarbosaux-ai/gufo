@@ -22,8 +22,13 @@ digest before building it.
 Nothing here fails the night: every problem is recorded on the entries it
 affects, with its reason, and the arm exits 0 once it has written the file.
 
+Entries run on the architectures their `archs` list names (default gfx1151).
+The Strix Halo nightly runs the gfx1151 entries; the Strix Point row
+(tools/nightly/gfx1150.sh) runs the gfx1150 ones with --arch gfx1150 and its
+native build.
+
 Usage: arm.py --strycast-gufo BIN --gufo-tag TAG --stock-prefix DIR --out FILE
-              [--deadline-at EPOCH] [--only PATTERN] ...
+              [--arch gfx1151|gfx1150] [--deadline-at EPOCH] [--only PATTERN] ...
 """
 import argparse
 import fnmatch
@@ -65,6 +70,7 @@ SMOKE = [
 ]
 SMOKE_TOLERATED_MISSES = 1
 SPEED_TOKENS = 128
+DEFAULT_ARCH = 'gfx1151'
 
 
 # ---------------------------------------------------------------- GGUF metadata
@@ -555,6 +561,11 @@ def resolve(spec, environ):
     return resolved, None
 
 
+def entry_archs(spec):
+    """The architectures an entry runs on."""
+    return spec.get('archs', [DEFAULT_ARCH])
+
+
 def entry_name(spec):
     """'PATH model quant', plus the variant when one model and quant has several entries."""
     name = f"{spec['path']} {spec['model']} {spec['quant']}"
@@ -581,6 +592,8 @@ def main():
     parser.add_argument('--only', default='*',
                         help='comma-separated fnmatch patterns on "PATH model quant [variant]", for a manual run')
     parser.add_argument('--stock-build-error', default='', help='why the stock build is missing, for path B')
+    parser.add_argument('--arch', default=DEFAULT_ARCH,
+                        help="this host's GPU architecture; only entries whose archs name it run")
     args = parser.parse_args()
 
     plan = json.loads(Path(args.plan).read_text())
@@ -591,7 +604,7 @@ def main():
     work_root.mkdir(parents=True, exist_ok=True)
     results = {
         'schema': SCHEMA,
-        'nightly': {'run': args.run, 'host': socket.gethostname(), 'commit': args.commit},
+        'nightly': {'run': args.run, 'host': socket.gethostname(), 'commit': args.commit, 'arch': args.arch},
         'gufo': {'tag': args.gufo_tag},
         'entries': [],
     }
@@ -616,13 +629,14 @@ def main():
     install_state = {}
 
     entries = [spec for spec in plan['entries']
-               if any(fnmatch.fnmatch(entry_name(spec), pattern)
+               if args.arch in entry_archs(spec)
+               and any(fnmatch.fnmatch(entry_name(spec), pattern)
                       for pattern in args.only.split(','))]
     for number, spec in enumerate(entries, 1):
         label = entry_name(spec) + \
             (f" ({spec['extension']})" if spec.get('extension') else '')
         entry = {key: spec[key] for key in ('path', 'model', 'quant', 'variant', 'kv') if key in spec}
-        entry['arch'] = 'gfx1151'
+        entry['arch'] = args.arch
         if spec.get('extension'):
             entry['extension'] = spec['extension']
         results['entries'].append(entry)

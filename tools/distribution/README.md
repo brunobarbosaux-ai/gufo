@@ -6,18 +6,22 @@ policy: [docs/internal/strycast-distribution.md](../../docs/internal/strycast-di
 | File | Role |
 |---|---|
 | `config.json` | Registry URL, toolchain, architectures, memory tiers, headroom and margin |
-| `arm.json` | What the nightly arm measures: models, quants, drafts, oracle arms |
+| `arm.json` | What the nightly arm measures: models, quants, drafts, oracle arms, architectures |
 | `arm.py` | The nightly arm; writes `distribution-results.json` |
 | `arm_report.py` | The arm's section of the nightly report |
 | `stock-gufo.sh` | Builds and installs stock Gufo at a tag, once per tag, for path B |
 | `extensions.json` | The declared extension set (path B) |
 | `lock.py` | Writes `distribution.json` from the release commit, the registry and the nightly results |
 | `table.py` | Renders the release-notes section from `distribution.json` |
+| `supported.py` | Writes the README's Supported quants list from `arm.json`; CI runs `--check` |
 | `test_distribution.py` | Unit tests (`python3 -m unittest discover -s tools/distribution`) |
 
 `tools/ci/strycast-release.sh` runs both scripts when the `nightly` pre-release
 it takes the bundle from also carries `distribution-results.json`. Without
 that file the release has no distribution section and nothing else changes.
+When the pre-release also carries `distribution-results-gfx1150.json` for the
+same tree, its rows join the table (`lock.py` takes `--results` once per
+host).
 
 ```sh
 python3 tools/distribution/lock.py --release v0.41.0-strycast.2 \
@@ -55,6 +59,12 @@ source against the registry's reviewed digest before building the module,
 and the arm checks that the store records that digest. Modules are kept per
 tag between nights and reinstalled only when the declared version changes.
 
+Entries run on the architectures their `archs` list names, `gfx1151` when
+it has none. The gfx1150 row of the nightly
+([`gfx1150.sh`](../nightly/gfx1150.sh)) runs `arm.py --arch gfx1150` on its
+own native build for the entries that name `gfx1150`, path A only; its
+launcher attaches the file as `distribution-results-gfx1150.json`.
+
 The arm never fails the night. A model that doesn't load, a missing file, a
 failed install or an entry the deadline leaves out fails that entry with its
 reason, and the release shows the extension as not certified. Entries stop
@@ -69,7 +79,7 @@ tested. Schema `strycast-distribution-results/1`:
 ```json
 {
   "schema": "strycast-distribution-results/1",
-  "nightly": {"run": "2026-12-12-601d6cb8", "host": "athena", "commit": "<staging sha>"},
+  "nightly": {"run": "2026-12-12-601d6cb8", "host": "athena", "commit": "<staging sha>", "arch": "gfx1151"},
   "gufo": {"tag": "v0.41.0", "commit": "<sha>"},
   "entries": [
     {
@@ -105,6 +115,10 @@ tested. Schema `strycast-distribution-results/1`:
 - `path`: `A` for the Strycast build, `B` for stock Gufo plus `extension`.
 - `variant`: optional, set when one model and quant has several entries, such
   as the same quant with MTP and with DFlash2. It is shown after the quant.
+- `arch`: the GPU architecture of the host that measured the entry
+  (`--arch`); `nightly.arch` says the same for the whole file.
+- `weights`: optional, in `arm.json` only: the release of the weights when it
+  matters for the Supported quants list (e.g. `Dynamic 3.1`).
 - `kv`: optional KV cache type the entry serves with (`--kv-cache`, e.g.
   `q8_0`), on both the plain and the draft servers; absent means the default
   f16. Set in `arm.json` and copied to the result.

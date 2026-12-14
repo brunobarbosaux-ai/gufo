@@ -7,13 +7,17 @@
 #   --phase build   build gufo for gfx1150 at this commit (build/gfx1150) and
 #                   at REV in the worktree DIR; CPU only, beside production
 #   --phase test    in a GPU window (the host's serving units stopped, then
-#                   restarted, about 10 minutes): load each model on both builds, compare the
+#                   restarted, about 25 minutes): load each model on both builds, compare the
 #                   greedy answers and Qwen4's speed, write result.json and
-#                   report.md (gfx1150_report.py)
+#                   report.md (gfx1150_report.py), then run the distribution
+#                   arm's gfx1150 entries on this commit's build
+#                   (distribution-results.json, informational)
 #
 # Config variables: ROCM_PATH (ROCm 10.1 with gfx1150 libraries), optional
 # XILINX_XRT, QWEN4_GGUF, Q35_GGUF, Q35_DRAFT, and SERVING_UNITS, a command
-# that prints the serving units to stop. See tools/nightly/README.md.
+# that prints the serving units to stop. The distribution arm reads the model
+# paths its gfx1150 entries name (tools/distribution/arm.json); Q35_Q4
+# defaults to Q35_GGUF. See tools/nightly/README.md.
 set -uo pipefail
 
 while [ $# -gt 0 ]; do
@@ -188,3 +192,22 @@ if ! python3 -I "$src/tools/nightly/gfx1150_report.py" --dir "$out" --speed-chec
 fi
 python3 -I "$src/tools/nightly/gfx1150_report.py" --dir "$out" --sha "$sha" \
   --base-revision "$(git -C "$base_tree" rev-parse HEAD)" | tee -a "$out/run.log"
+
+# The distribution arm's gfx1150 entries (tools/distribution/arm.py) on this
+# commit's build: load memory, KV per token, peak memory, smoke answers, draft
+# == AR and one speed row, for the release's per-quant table. The launcher
+# attaches the file to the nightly pre-release as
+# distribution-results-gfx1150.json. Informational: it never changes the
+# row's result.
+log "distribution arm"
+( set -a
+  # shellcheck source=/dev/null
+  source "$config"
+  Q35_Q4=${Q35_Q4:-${Q35_GGUF:-}}
+  set +a
+  python3 -I "$src/tools/distribution/arm.py" --arch gfx1150 --strycast-gufo "$head_gufo" \
+    --gufo-tag "v$(cat "$src/version.txt")" --out "$out/distribution-results.json" \
+    --work "$out/distribution" --commit "$sha" --run "$(basename "$out")"
+) > "$out/distribution.log" 2>&1 || log "the distribution arm exited with $?"
+python3 -I "$src/tools/distribution/arm_report.py" "$out/distribution-results.json" \
+  distribution-results-gfx1150.json >> "$out/report.md" 2>> "$out/distribution.log"

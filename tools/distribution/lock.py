@@ -14,7 +14,7 @@ file has none, and "not-certified" when extensions.json says it can't be
 tested. Without a results file every extension is "untested".
 
 Usage:
-  lock.py --release v0.41.0-strycast.2 [--commit SHA] [--results FILE]
+  lock.py --release v0.41.0-strycast.2 [--commit SHA] [--results FILE]...  (one per nightly host)
           [--index URL|FILE] [--out distribution.json]
 """
 import argparse
@@ -200,6 +200,23 @@ def load_results(path):
     return results
 
 
+def merge_results(results_list):
+    """One results document from several nightly runs (Strix Halo first, then e.g. the gfx1150 row).
+
+    Entries are concatenated; `nightly` stays the first run's and `nightly_runs`
+    lists every run, so the table can say which host measured which rows.
+    """
+    results_list = [results for results in results_list if results]
+    if not results_list:
+        return None
+    if len(results_list) == 1:
+        return results_list[0]
+    merged = dict(results_list[0])
+    merged['entries'] = [entry for results in results_list for entry in results.get('entries', [])]
+    merged['nightly_runs'] = [results.get('nightly') for results in results_list if results.get('nightly')]
+    return merged
+
+
 def build(repo, release, commit, config, declared, index, results, fetch=True):
     commit = git(repo, 'rev-parse', '--verify', f'{commit}^{{commit}}').strip()
     gufo_version = git(repo, 'show', f'{commit}:version.txt').strip()
@@ -247,6 +264,8 @@ def build(repo, release, commit, config, declared, index, results, fetch=True):
         'headroom_gib': config['headroom_gib'],
         'margin_gib': config['margin_gib'],
         'nightly': (results or {}).get('nightly'),
+        'nightly_runs': (results or {}).get('nightly_runs') or
+                        ([results['nightly']] if (results or {}).get('nightly') else []),
         'extensions': extensions,
         'models': entries,
     }
@@ -260,7 +279,9 @@ def main(argv=None):
     parser.add_argument('--config', default=str(HERE / 'config.json'))
     parser.add_argument('--extensions', default=str(HERE / 'extensions.json'))
     parser.add_argument('--index', help="registry index.json, URL or file (default: config's registry)")
-    parser.add_argument('--results', help='nightly results file (RESULTS.md); without it, all untested')
+    parser.add_argument('--results', action='append', default=[],
+                        help='nightly results file (README.md); repeat it for several hosts; '
+                             'without one, all untested')
     parser.add_argument('--no-fetch', action='store_true', help="don't fetch the Gufo tag")
     parser.add_argument('--out', default='distribution.json')
     args = parser.parse_args(argv)
@@ -269,7 +290,7 @@ def main(argv=None):
     try:
         declared = json.loads(Path(args.extensions).read_text())
         index = load_json(args.index or config['registry'])
-        results = load_results(args.results)
+        results = merge_results([load_results(path) for path in args.results])
         lock = build(Path(args.repo), args.release, args.commit, config, declared, index, results,
                      fetch=not args.no_fetch)
     except (LockError, OSError, ValueError, KeyError) as error:

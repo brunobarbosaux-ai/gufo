@@ -54,6 +54,21 @@ if [ -n "$tested" ] && [ "$(git rev-parse "$tested^{tree}")" = "$(git rev-parse 
     results=$(mktemp)
     mv "$work/distribution-results.json" "$results"
   fi
+  # The gfx1150 row's arm results, when its run tested this same tree. That
+  # host attaches them on its own schedule, so they may be from another commit.
+  if gh release download nightly --repo "$REPO" --dir "$work" \
+       --pattern distribution-results-gfx1150.json 2>/dev/null; then
+    gfx1150_commit=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["nightly"]["commit"])' \
+      "$work/distribution-results-gfx1150.json" 2>/dev/null || true)
+    [ -n "$gfx1150_commit" ] && git fetch --quiet --no-tags origin "$gfx1150_commit" 2>/dev/null || true
+    if [ -n "$gfx1150_commit" ] && git cat-file -e "$gfx1150_commit^{commit}" 2>/dev/null &&
+       [ "$(git rev-parse "$gfx1150_commit^{tree}")" = "$(git rev-parse "$SHA^{tree}")" ]; then
+      gfx1150_results=$(mktemp)
+      mv "$work/distribution-results-gfx1150.json" "$gfx1150_results"
+    else
+      echo "The gfx1150 distribution results are for another tree (${gfx1150_commit:0:8}); left out."
+    fi
+  fi
   tar -xzf "$work/strycast-nightly-linux-x86_64.tar.gz" -C "$work"
   mv "$work/strycast-nightly-linux-x86_64" "release/$name"
   revision=$tested
@@ -138,7 +153,8 @@ EOF
 
 # The declared set and per-quant table, only when the nightly tested them.
 bash tools/distribution/release-section.sh "$tag" "$SHA" "${results:-}" release \
-  "https://github.com/$REPO/blob/$tag/docs/internal/strycast-distribution.md"
+  "https://github.com/$REPO/blob/$tag/docs/internal/strycast-distribution.md" \
+  "${gfx1150_results:-}"
 assets=("release/$name.tar.gz" release/SHA256SUMS)
 [ -f release/distribution.json ] && assets+=(release/distribution.json)
 

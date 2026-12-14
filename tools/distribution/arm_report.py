@@ -4,7 +4,10 @@
 Informational: the arm never fails the night. Without the file it prints a
 note pointing at the arm's log.
 
-Usage: arm_report.py distribution-results.json
+Usage: arm_report.py distribution-results.json [ASSET_NAME]
+
+ASSET_NAME is the name the launcher attaches the file under on the nightly
+pre-release (default distribution-results.json).
 """
 import json
 from pathlib import Path
@@ -15,12 +18,12 @@ def number(value, digits=1):
     return '–' if value is None else f'{value:.{digits}f}'
 
 
-def render(results):
+def render(results, asset='distribution-results.json'):
     entries = results.get('entries', [])
     passed = sum(entry.get('status') == 'passed' for entry in entries)
     lines = ['### Distribution arm', '',
              f'{passed} of {len(entries)} entries passed; informational, it does not decide the night. '
-             'Attached to the nightly pre-release as `distribution-results.json`.', '',
+             f'Attached to the nightly pre-release as `{asset}`.', '',
              '| Entry | Load GiB | KV KiB/token | Peak GiB | Smoke | Draft == AR | Gates | Status |',
              '|---|---|---|---|---|---|---|---|']
     for entry in entries:
@@ -48,7 +51,8 @@ def main():
     if not path.exists():
         print('### Distribution arm\n\nThe arm wrote no results; see `logs/distribution.log`.\n')
         return 0
-    print(render(json.loads(path.read_text())))
+    asset = sys.argv[2] if len(sys.argv) > 2 else 'distribution-results.json'
+    print(render(json.loads(path.read_text()), asset))
     return 0
 
 
