@@ -1137,16 +1137,15 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                                        arena_.d_scratch_q8_act, batch_size,
                                        hidden_size, arena_.stream);
         }
-        // opt-c192-swiglu-epilogue: when ffn_down also reads the Q8_1 activation,
-        // the whole gate -> up -> SwiGLU -> quantize chain collapses into the two
-        // projections, because the up projection can apply SwiGLU against the
-        // already-written gate and emit the quantized activation from its own
-        // accumulator. The FP32 up intermediate is then dead, so its allocation
-        // is where the Q8_1 result goes -- reusing it keeps resident memory flat
-        // and avoids writing the [batch, k] activation the same kernel is
-        // reading.
-        // A side-path update on ffn_down reads the FP32 SwiGLU output, which
-        // the fused epilogue never writes.
+        // opt-c192-swiglu-epilogue: when ffn_down also reads the Q8_1
+        // activation, the whole gate -> up -> SwiGLU -> quantize chain
+        // collapses into the two projections, because the up projection can
+        // apply SwiGLU against the already-written gate and emit the quantized
+        // activation from its own accumulator. The FP32 up intermediate is then
+        // dead, so its allocation is where the Q8_1 result goes -- reusing it
+        // keeps resident memory flat and avoids writing the [batch, k]
+        // activation the same kernel is reading. A side-path update on ffn_down
+        // reads the FP32 SwiGLU output, which the fused epilogue never writes.
         const bool ffn_down_side_path =
             Adapted && !lora_->sites[DownSite(l)].empty();
         const bool fused_dual_swiglu =
@@ -1202,7 +1201,8 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
         // ffn_down formats still need the FP32/BF16 forms, so they keep the
         // unfused chain.
         if (half_prefill || fused_dual_swiglu) {
-          // The up projection's epilogue already wrote the quantized activation.
+          // The up projection's epilogue already wrote the quantized
+          // activation.
         } else if (reads_q8_act(layer.ffn_down)) {
           // The side path reads the FP32 activation the quantizer stores.
           if (ffn_down_side_path)
@@ -1225,15 +1225,16 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
       }
 
       if (half_prefill) {
-        half_output(DownSite(l), layer.ffn_down, ffn_down_input, arena_.d_ffn_out,
-                    output_hidden, output_rows, intermediate_size);
+        half_output(DownSite(l), layer.ffn_down, ffn_down_input,
+                    arena_.d_ffn_out, output_hidden, output_rows,
+                    intermediate_size);
       } else {
         gemm_weight(layer.ffn_down, ffn_down_input, arena_.d_ffn_act,
                     arena_.d_ffn_out, hidden_size, intermediate_size,
                     ffn_down_q8_act);
         if constexpr (Adapted)
-          lora_->Add(DownSite(l), arena_.d_ffn_act, arena_.d_ffn_out, batch_size,
-                     arena_.stream);
+          lora_->Add(DownSite(l), arena_.d_ffn_act, arena_.d_ffn_out,
+                     batch_size, arena_.stream);
         LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
                                  arena_.d_hidden, batch_size, hidden_size,
                                  arena_.stream);

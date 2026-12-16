@@ -508,9 +508,9 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                        scratch.ffn.out.data(), batch_size, hidden_size,
                        intermediate_size, arena.stream);
       if constexpr (Adapted)
-        coordinator->lora_->Add(DownSite(layer_index),
-                                scratch.ffn.activation.data(),
-                                scratch.ffn.out.data(), batch_size, arena.stream);
+        coordinator->lora_->Add(
+            DownSite(layer_index), scratch.ffn.activation.data(),
+            scratch.ffn.out.data(), batch_size, arena.stream);
     }
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
@@ -995,9 +995,9 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                        scratch.ffn.out.data(), batch_size, hidden_size,
                        intermediate_size, arena_.stream);
       if constexpr (Adapted)
-        coordinator.lora_->Add(DownSite(layer_index),
-                               scratch.ffn.activation.data(),
-                               scratch.ffn.out.data(), batch_size, arena_.stream);
+        coordinator.lora_->Add(
+            DownSite(layer_index), scratch.ffn.activation.data(),
+            scratch.ffn.out.data(), batch_size, arena_.stream);
     }
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
