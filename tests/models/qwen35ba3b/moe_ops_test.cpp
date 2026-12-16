@@ -31,7 +31,7 @@
 #include "src/runtime/model/model_config.hpp"
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 namespace {
 

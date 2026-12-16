@@ -32,7 +32,7 @@
 #include "src/families/qwen/kernels/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 namespace {
 
