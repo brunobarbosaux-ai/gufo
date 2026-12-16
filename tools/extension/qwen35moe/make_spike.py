@@ -17,6 +17,8 @@ dirs = {
     "src/families/qwen/": "q35/family/",
     "src/models/qwen/": "q35/model/",
     "src/models/qwen38_flash_next/": "q35/fnext/",
+    # Strycast's gfx1150 occupancy macro, not in Gufo's public headers.
+    "src/runtime/hip/occupancy.hpp": "q35/core/hip/occupancy.hpp",
 }
 if out.exists():
     shutil.rmtree(out)

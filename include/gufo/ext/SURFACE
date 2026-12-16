@@ -212,6 +212,7 @@ src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
 src/runtime/hip/managed_alloc.hpp
+src/runtime/hip/occupancy.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp
 src/runtime/hip/session_state.hpp

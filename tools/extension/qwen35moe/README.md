@@ -19,7 +19,8 @@ tools/extension/qwen35moe/generate.sh /tmp/qwen35moe-extension [ref]
 ```
 
 1. `make_spike.py` copies `src/families/qwen` (`q35/family`), `src/models/qwen`
-   (`q35/model`) and the Flash-Next kernels the 35B uses (`q35/fnext`), and
+   (`q35/model`), the Flash-Next kernels the 35B uses (`q35/fnext`) and
+   Strycast's gfx1150 occupancy macro (`q35/core/hip/occupancy.hpp`), and
    rewrites private includes to Gufo's public `<gufo/ext/...>` headers with
    `ext-public-map.txt`. `extension.json` and `extension.cmake` are copied as
    they are.

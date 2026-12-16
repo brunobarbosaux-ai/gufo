@@ -31,6 +31,10 @@ The allowances use the mangled kernel names. The Itanium ABI keeps these names
 the same across compilers. The tool removes the version from the rocPRIM
 inline namespace, so a baseline stays valid after a ROCm update.
 
+A binary built for several GPUs (CMAKE_HIP_ARCHITECTURES="gfx1151;gfx1150")
+holds one code object per GPU for each kernel. The tool checks one of them,
+--arch (default gfx1151, the GPU the allowances were made for).
+
 Compressed offload bundles (CCOB) need Python zstd or zlib. If they are not
 available, the tool uses clang-offload-bundler (--bundler, the HIP toolchain,
 or PATH).
@@ -392,7 +396,7 @@ def main() -> int:
         ap.error("one of --baseline, --write-baseline or --report is required")
     budget = json.loads(Path(args.baseline).read_text())
     allow = budget.get("allow", {})
-    known = binary_kernels(args.known, bundler) if args.known else None
+    known = binary_kernels(args.known, bundler, args.arch) if args.known else None
     bad, tolerated = over_budget(kernels, budget, known)
     stale = sorted(set(allow) - set(kernels))
     dm = demangle([n for n, _, _ in bad] + stale)

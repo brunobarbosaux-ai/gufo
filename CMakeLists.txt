@@ -447,6 +447,8 @@ target_include_directories(gufo_diagnostics PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_diagnostics PUBLIC gufo_platform gufo_json)
 # For the fingerprint's SHA-256 (src/platform/crypto/sha256.hpp).
 target_link_libraries(gufo_diagnostics PRIVATE gufo_core)
+# `gufo diagnose` probes the NPU (src/cli/diagnose/diagnose.cpp).
+target_link_libraries(gufo_diagnostics PRIVATE gufo_npu)
 # The compiler that built this binary, as diagnostics report it ("GCC 16.2.0").
 if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   set(GUFO_CXX_COMPILER "GCC ${CMAKE_CXX_COMPILER_VERSION}")
@@ -1841,7 +1843,10 @@ endfunction()
     LABELS "cpu;tools;profiling")
 
   add_executable(gpu_queues_test tests/runtime/diagnostics/gpu_queues_test.cpp)
-  target_link_libraries(gpu_queues_test PRIVATE gufo_diagnostics gufo_platform)
+  # gufo_diagnostics reports the built extensions, which only an executable defines.
+  target_sources(gpu_queues_test PRIVATE src/cli/extension_diagnostics.cpp)
+  target_link_libraries(gpu_queues_test PRIVATE gufo_diagnostics gufo_platform gufo_core)
+  gufo_target_extensions(gpu_queues_test EXTENSIONS)
   add_test(NAME gpu_queues_test COMMAND gpu_queues_test)
   set_tests_properties(gpu_queues_test PROPERTIES LABELS "cpu;diagnostics;serving")
   add_executable(linux_sysfs_test tests/runtime/diagnostics/linux_sysfs_test.cpp)
@@ -1856,7 +1861,10 @@ endfunction()
   target_compile_definitions(bandwidth_test PRIVATE TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/diagnostics"
     GUFO_TEST_EXPECTED_REVISION="${GUFO_REVISION}"
     GUFO_TEST_EXPECTED_CXX_COMPILER="${GUFO_CXX_COMPILER}")
-  target_link_libraries(bandwidth_test PRIVATE gufo_diagnostics)
+  # gufo_diagnostics reports the built extensions, which only an executable defines.
+  target_sources(bandwidth_test PRIVATE src/cli/extension_diagnostics.cpp)
+  target_link_libraries(bandwidth_test PRIVATE gufo_diagnostics gufo_core)
+  gufo_target_extensions(bandwidth_test EXTENSIONS)
 
   add_test(NAME bandwidth_test COMMAND bandwidth_test)
   set_tests_properties(bandwidth_test PROPERTIES LABELS "cpu;diagnostics;bandwidth;bandwidth_schema;bandwidth_correctness")
