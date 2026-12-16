@@ -25,7 +25,7 @@ reviewed in February 2027.
 
 Strycast tracks Gufo releases and is rebased on each one, or on a newer Gufo
 `main` commit when it needs work that is not released yet (currently Gufo
-v0.41.0). Everything Gufo supports still works here; the models below
+v0.42.0). Everything Gufo supports still works here; the models below
 are the additions. Strycast is not affiliated with gufo-org: report problems
 with these models here, not upstream.
 
