@@ -140,12 +140,14 @@ struct AcceleratedAttentionShape {
 // The accelerated shape set. Membership is the single geometry the tiled
 // kernels are written for; adding a geometry is a new row here rather than a
 // new branch in the support predicate.
-inline constexpr std::array<AcceleratedAttentionShape, 2>
+inline constexpr std::array<AcceleratedAttentionShape, 3>
     kAcceleratedAttentionShapes{{
         {kTiledAttentionShape27B.query_heads, kTiledAttentionShape27B.kv_heads,
          kTiledAttentionHeadDim},
         {kTiledAttentionShape35BA3B.query_heads,
          kTiledAttentionShape35BA3B.kv_heads, kTiledAttentionHeadDim},
+        {kTiledAttentionShape122BA10B.query_heads,
+         kTiledAttentionShape122BA10B.kv_heads, kTiledAttentionHeadDim},
     }};
 
 [[nodiscard]] constexpr bool IsAcceleratedAttentionShape(

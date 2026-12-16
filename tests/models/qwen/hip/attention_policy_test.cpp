@@ -78,11 +78,14 @@ void TestAcceleratedShapeTable() {
   using gufo::hip::detail::IsTiledAttentionSupported;
   using gufo::hip::detail::kAcceleratedAttentionShapes;
 
-  // The table holds the 27B geometry and Strycast's 35B-A3B geometry.
-  Check(kAcceleratedAttentionShapes.size() == 2,
-        "the 27B and 35B-A3B shapes are seeded");
+  // The table holds the 27B geometry and Strycast's 35B-A3B and 122B-A10B
+  // geometries.
+  Check(kAcceleratedAttentionShapes.size() == 3,
+        "the 27B, 35B-A3B and 122B-A10B shapes are seeded");
   Check(IsAcceleratedAttentionShape(16, 2, 256),
         "the 35B-A3B geometry is a table member");
+  Check(IsAcceleratedAttentionShape(32, 2, 256),
+        "the 122B-A10B geometry is a table member");
   constexpr AcceleratedAttentionShape kSeeded{24, 4, 256};
   Check(
       kAcceleratedAttentionShapes[0].num_heads == kSeeded.num_heads &&
@@ -122,7 +125,8 @@ void TestAcceleratedShapeTable() {
                                             .has_v_cache_f16 = true};
         const bool accelerated =
             head_dim == 256 && ((num_heads == 24 && num_kv_heads == 4) ||
-                                (num_heads == 16 && num_kv_heads == 2));
+                                (num_heads == 16 && num_kv_heads == 2) ||
+                                (num_heads == 32 && num_kv_heads == 2));
         Check(IsTiledAttentionSupported(params) == accelerated,
               "the predicate admits exactly the table's shapes");
       }
