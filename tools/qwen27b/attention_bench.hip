@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "src/families/qwen/kernels/attention_decode.hip"
-#include "src/families/qwen/kernels/attention_wmma_decode.hip"
 #include "src/families/qwen/kernels/prefill_norm.hip"
 #include "src/families/qwen/kernels/prefill_rope.hip"
 #include "tests/support/hip_device_buffer.hpp"

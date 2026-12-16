@@ -11,10 +11,13 @@
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 
-// Per-head steps of the split-K fp16 decode attention partials in
-// attention_decode.hip: the four-product dot per lane and vector, the
-// online-softmax recurrence and the rounded value products, plus the DPP row
-// sum its single-wave decode kernel uses for the score tree.
+// Per-head steps of the split-K fp16 decode attention partials, shared by the
+// wave32 kernels in attention_decode.hip and the wave64 verification kernel.
+// Every variant reproduces the 32-lane scalar kernel bit for bit: the same
+// four-product dot per lane and vector, the same 32 -> 16 -> 8 -> 4 -> 2 -> 1
+// score tree, the same online-softmax recurrence and the same rounded value
+// products. Only the lane packaging and the exchange instructions of the
+// score tree differ between kernels.
 namespace gufo::hip::detail {
 
 // XOR exchange inside a 16-lane DPP row (gfx10 and later) on the ALU path
@@ -31,6 +34,14 @@ __device__ __forceinline__ float XorAddDpp(float x) {
 // Sixteen-lane row sum: the last four stages of the scalar kernel's tree.
 __device__ __forceinline__ float RowSumDpp(float x) {
   x = XorAddDpp<8>(x);
+  x = XorAddDpp<4>(x);
+  x = XorAddDpp<2>(x);
+  x = XorAddDpp<1>(x);
+  return x;
+}
+
+// Eight-lane sum inside a DPP row: the scalar kernel's last three stages.
+__device__ __forceinline__ float HalfRowSumDpp(float x) {
   x = XorAddDpp<4>(x);
   x = XorAddDpp<2>(x);
   x = XorAddDpp<1>(x);
@@ -55,12 +66,24 @@ __device__ __forceinline__ SplitKPartition SplitKDecodePartition(
 // Four products of one float4 against four consecutive fp16 values in the
 // order the scalar kernel's contraction fixed: the y product is rounded,
 // then x, z and w fuse onto it. fp16 -> fp32 is exact, so each fmaf with a
-// converted operand is a single mixed-precision FMA.
+// converted operand is a single mixed-precision FMA. With MixedFma the y
+// product also goes through fma(a, b, negative_zero), where the caller's
+// `negative_zero` is an opaque -0.0f: the result equals a * b bit for bit,
+// sign of zero included, and the opaque addend stops the compiler folding
+// it back to a convert and a multiply. The 32-lane kernel keeps the plain
+// multiply so its instruction pairing is unchanged.
+template<bool MixedFma>
 __device__ __forceinline__ float DotHalf4(const float4& query,
-                                          const __half* key) {
+                                          const __half* key,
+                                          float negative_zero) {
   const auto* pairs = reinterpret_cast<const __half2*>(key);
   const __half2 lower = pairs[0], upper = pairs[1];
-  float dot = __fmul_rn(query.y, __high2float(lower));
+  float dot;
+  if constexpr (MixedFma) {
+    dot = fmaf(query.y, __high2float(lower), negative_zero);
+  } else {
+    dot = __fmul_rn(query.y, __high2float(lower));
+  }
   dot = fmaf(query.x, __low2float(lower), dot);
   dot = fmaf(query.z, __low2float(upper), dot);
   dot = fmaf(query.w, __high2float(upper), dot);
@@ -70,38 +93,51 @@ __device__ __forceinline__ float DotHalf4(const float4& query,
 // One online-softmax value step for four consecutive fp16 values. The scalar
 // kernel rounds the value product for x and y and the output product for z
 // and w, then fuses the other product; keep both operand roles.
+template<bool MixedFma>
 __device__ __forceinline__ void UpdateHalf4(float4& output, const __half* value,
                                             float previous_scale,
-                                            float value_scale) {
+                                            float value_scale,
+                                            float negative_zero) {
   const auto* pairs = reinterpret_cast<const __half2*>(value);
   const __half2 lower = pairs[0], upper = pairs[1];
-  output.x = fmaf(output.x, previous_scale,
-                  __fmul_rn(__low2float(lower), value_scale));
-  output.y = fmaf(output.y, previous_scale,
-                  __fmul_rn(__high2float(lower), value_scale));
+  if constexpr (MixedFma) {
+    output.x = fmaf(output.x, previous_scale,
+                    fmaf(value_scale, __low2float(lower), negative_zero));
+    output.y = fmaf(output.y, previous_scale,
+                    fmaf(value_scale, __high2float(lower), negative_zero));
+  } else {
+    output.x = fmaf(output.x, previous_scale,
+                    __fmul_rn(__low2float(lower), value_scale));
+    output.y = fmaf(output.y, previous_scale,
+                    __fmul_rn(__high2float(lower), value_scale));
+  }
   output.z = fmaf(__low2float(upper), value_scale,
                   __fmul_rn(output.z, previous_scale));
   output.w = fmaf(__high2float(upper), value_scale,
                   __fmul_rn(output.w, previous_scale));
 }
 
-// One query head's state across a split, one head per wave32: its query
-// slice, output accumulators and softmax statistics. Lane l holds float4
-// vectors l and l + 32 of the head's 64.
+// One query head's state across a split: its query slice, output
+// accumulators and softmax statistics. Lanes is 32 (one head per wave32),
+// 16 (two heads per wave32 or four per wave64) or 8. A narrower head keeps
+// the 32-lane element layout: lane l holds the original lanes l + k * Lanes.
+template<unsigned Lanes, bool MixedFma>
 struct SplitKAttentionHead {
+  static_assert(Lanes == 8 || Lanes == 16 || Lanes == 32);
   static constexpr std::uint32_t kHeadDim = 256;
   static constexpr std::uint32_t kVectorWidth = kHeadDim / 4;
-  static constexpr std::uint32_t kVectorsPerLane = kVectorWidth / 32;
+  static constexpr std::uint32_t kVectorsPerLane = kVectorWidth / Lanes;
 
   float4 query_values[kVectorsPerLane];
   float4 output_values[kVectorsPerLane] = {};
   float running_max = -INFINITY;
   float running_sum = 0.0F;
+  float negative_zero = -0.0F;
 
   // float4 index of this lane's vector in the head's 64 vectors.
   __device__ static constexpr std::uint32_t Vector(std::uint32_t lane,
                                                    std::uint32_t vector) {
-    return lane + vector * 32;
+    return lane + (vector / 2) * Lanes + (vector % 2) * 32;
   }
 
   __device__ __forceinline__ void LoadQuery(const float4* query,
@@ -110,17 +146,52 @@ struct SplitKAttentionHead {
     for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
       query_values[vector] = query[Vector(lane, vector)];
     }
+    if constexpr (MixedFma) {
+      asm volatile("" : "+v"(negative_zero));
+    }
   }
 
   // This lane's partial of q . k, ready for the score tree.
   __device__ __forceinline__ float Partial(const __half* key,
                                            std::uint32_t lane) const {
-    float score = 0.0F;
+    if constexpr (Lanes == 32) {
+      float score = 0.0F;
 #pragma unroll
-    for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
-      score += DotHalf4(query_values[vector], key + Vector(lane, vector) * 4);
+      for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
+        score +=
+            DotHalf4<MixedFma>(query_values[vector],
+                               key + Vector(lane, vector) * 4, negative_zero);
+      }
+      return score;
+    } else if constexpr (Lanes == 8) {
+      // Original lanes l, l + 8, l + 16 and l + 24: run the offset-16 and
+      // offset-8 stages in registers; HalfRowSumDpp finishes the tree.
+      float partial[4] = {};
+#pragma unroll
+      for (unsigned original = 0; original < 4; ++original) {
+#pragma unroll
+        for (unsigned vector = 0; vector < 2; ++vector) {
+          partial[original] += DotHalf4<MixedFma>(
+              query_values[original * 2 + vector],
+              key + Vector(lane, original * 2 + vector) * 4, negative_zero);
+        }
+      }
+      return (partial[0] + partial[2]) + (partial[1] + partial[3]);
+    } else {
+      // Keep both original lane partials independent until the original
+      // offset-16 reduction stage.
+      float partial[2] = {};
+#pragma unroll
+      for (unsigned half = 0; half < 2; ++half) {
+#pragma unroll
+        for (unsigned vector = 0; vector < 2; ++vector) {
+          partial[half] += DotHalf4<MixedFma>(
+              query_values[half * 2 + vector],
+              key + Vector(lane, half * 2 + vector) * 4, negative_zero);
+        }
+      }
+      return partial[0] + partial[1];
     }
-    return score;
   }
 
   // Online-softmax step for one token's scaled score and value row.
@@ -133,8 +204,31 @@ struct SplitKAttentionHead {
     running_max = new_max;
 #pragma unroll
     for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
-      UpdateHalf4(output_values[vector], value + Vector(lane, vector) * 4,
-                  previous_scale, value_scale);
+      UpdateHalf4<MixedFma>(output_values[vector],
+                            value + Vector(lane, vector) * 4, previous_scale,
+                            value_scale, negative_zero);
+    }
+  }
+
+  // Accumulate with one exponential: of expf(running_max - new_max) and
+  // expf(score - new_max), one is expf(0) = 1 and the other is
+  // expf(-|running_max - score|). Negating a difference is exact, so both
+  // scales match Accumulate bit for bit, running_max = -inf included.
+  __device__ __forceinline__ void AccumulateOneExp(float score,
+                                                   const __half* value,
+                                                   std::uint32_t lane) {
+    const float difference = running_max - score;
+    const float ratio = expf(-fabsf(difference));
+    const bool new_maximum = difference < 0.0F;
+    const float previous_scale = new_maximum ? ratio : 1.0F;
+    const float value_scale = new_maximum ? 1.0F : ratio;
+    running_sum = (running_sum * previous_scale) + value_scale;
+    running_max = new_maximum ? score : running_max;
+#pragma unroll
+    for (std::uint32_t vector = 0; vector < kVectorsPerLane; ++vector) {
+      UpdateHalf4<MixedFma>(output_values[vector],
+                            value + Vector(lane, vector) * 4, previous_scale,
+                            value_scale, negative_zero);
     }
   }
 
