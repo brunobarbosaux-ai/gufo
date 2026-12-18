@@ -1,5 +1,7 @@
 // Frozen copy of src/serving/api/video_api.cpp before the Rust video request
-// decoder; only the namespace and the include differ.
+// decoder; only the namespace and the include differ. Re-frozen for the
+// request surface #2024 added on purpose: `gufo.steps`, the Turbo model
+// aliases and the `960x544` preset, each mirrored from the Rust decoder.
 #include "tests/serving/api/video_api_reference.hpp"
 
 #include <algorithm>
@@ -326,7 +328,9 @@ HttpResponse CreateVideo(const HttpRequest& request, VideoJobService& service) {
   if (!duration_frames) {
     return Error(400, "Bad Request", duration_error, "invalid_seconds");
   }
-  std::string preset = size == "1344x768" ? "exact-1344x768" : "exact";
+  std::string preset = size == "1344x768"  ? "exact-1344x768"
+                       : size == "960x544" ? "turbo-960x544"
+                                           : "exact";
   std::string model_preset;
   if (model == "minimax-h3-exact") {
     model_preset = "exact";
@@ -338,6 +342,12 @@ HttpResponse CreateVideo(const HttpRequest& request, VideoJobService& service) {
     model_preset = "dev";
   } else if (model == "minimax-h3-fullres") {
     model_preset = "exact-1344x768";
+  } else if (model == "minimax-h3-turbo") {
+    model_preset = "turbo-512";
+  } else if (model == "minimax-h3-turbo-544") {
+    model_preset = "turbo-960x544";
+  } else if (model == "minimax-h3-turbo-fullres") {
+    model_preset = "turbo-1344x768";
   } else if (model != "minimax-h3") {
     return Error(400, "Bad Request", "unsupported video model",
                  "invalid_model");
@@ -349,11 +359,13 @@ HttpResponse CreateVideo(const HttpRequest& request, VideoJobService& service) {
   std::uint64_t seed = 42;
   std::optional<int> frames;
   std::optional<int> selected_frame;
+  std::optional<int> steps;
   bool preset_explicit = false;
   if (const json::Value* extension = body.find("gufo")) {
     if (!extension->is_object() ||
-        !HasOnlyMembers(*extension, {"preset", "seed", "frames",
-                                     "output_format", "selected_frame"})) {
+        !HasOnlyMembers(*extension,
+                        {"preset", "seed", "frames", "output_format",
+                         "selected_frame", "steps"})) {
       return Error(400, "Bad Request",
                    "'gufo' must contain only supported video options",
                    "invalid_strix_options");
@@ -397,6 +409,16 @@ HttpResponse CreateVideo(const HttpRequest& request, VideoJobService& service) {
                      "invalid_selected_frame");
       }
     }
+    if (extension->contains("steps")) {
+      // The decoder's range check shares the type check's code and message.
+      const auto parsed = JsonFrame(extension->find("steps"));
+      if (!parsed.has_value() || *parsed < 2 || *parsed > 100) {
+        return Error(400, "Bad Request",
+                     "'gufo.steps' must be an integer between 2 and 100",
+                     "invalid_steps");
+      }
+      steps = *parsed;
+    }
   }
   if (preset_explicit && !model_preset.empty() && preset != model_preset) {
     return Error(400, "Bad Request",
@@ -410,6 +432,9 @@ HttpResponse CreateVideo(const HttpRequest& request, VideoJobService& service) {
     return Error(400, "Bad Request", preset_error, "invalid_preset");
   }
   parameters->frames = frames.value_or(*duration_frames);
+  if (steps.has_value()) {
+    parameters->evaluations = *steps;
+  }
   if (output_format == "ppm") {
     if (parameters->preset != "development-256" || size != "256x256") {
       return Error(400, "Bad Request",
