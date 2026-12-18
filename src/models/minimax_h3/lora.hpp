@@ -20,10 +20,11 @@ struct LoraSpec {
 };
 
 /// Parses `PATH` or `PATH:SCALE` (trailing finite float after ':').
-[[nodiscard]] std::optional<LoraSpec> ParseLoraSpec(std::string_view spec,
-                                                    std::string* error = nullptr);
+[[nodiscard]] std::optional<LoraSpec> ParseLoraSpec(
+    std::string_view spec, std::string* error = nullptr);
 
-/// Loaded and validated MiniMax H3 LoRA adapter set indexed by base tensor name.
+/// Loaded and validated MiniMax H3 LoRA adapter set indexed by base tensor
+/// name.
 class LoraSet {
 public:
   LoraSet() = default;

@@ -60,9 +60,11 @@ std::optional<ServeResult> LaunchVideoServer(ServeLaunchContext& context,
               << context.services().video_jobs->initialization_error() << '\n';
     return ServeResult{.exit_code = 1};
   }
-  load_log.Complete("model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy"
-                    " loras=" + std::to_string(config.loras.size()),
-                    false);
+  load_log.Complete(
+      "model=minimax-h3 sessions=1 queue_capacity=1 weights=lazy"
+      " loras=" +
+          std::to_string(config.loras.size()),
+      false);
   return std::nullopt;
 }
 

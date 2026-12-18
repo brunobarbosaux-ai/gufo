@@ -590,11 +590,10 @@ inline void LaunchF32ToBf16Padded(const float* src, std::uint16_t* dst,
                                   std::uint32_t width, hipStream_t stream) {
   const std::size_t total = static_cast<std::size_t>(padded_rows) * width;
   constexpr std::uint32_t kThreads = 256;
-  hipLaunchKernelGGL(F32ToBf16PaddedKernel,
-                     dim3(static_cast<std::uint32_t>(
-                         (total + kThreads - 1U) / kThreads)),
-                     dim3(kThreads), 0, stream, src, dst, rows, padded_rows,
-                     width);
+  hipLaunchKernelGGL(
+      F32ToBf16PaddedKernel,
+      dim3(static_cast<std::uint32_t>((total + kThreads - 1U) / kThreads)),
+      dim3(kThreads), 0, stream, src, dst, rows, padded_rows, width);
 }
 
 static __global__ void Bf16ToF32Kernel(const std::uint16_t* src, float* dst,
@@ -607,12 +606,12 @@ static __global__ void Bf16ToF32Kernel(const std::uint16_t* src, float* dst,
 }
 
 inline void LaunchBf16ToF32(const std::uint16_t* src, float* dst,
-                             std::size_t elements, hipStream_t stream) {
+                            std::size_t elements, hipStream_t stream) {
   constexpr std::uint32_t kThreads = 256;
-  hipLaunchKernelGGL(Bf16ToF32Kernel,
-                     dim3(static_cast<std::uint32_t>(
-                         (elements + kThreads - 1U) / kThreads)),
-                     dim3(kThreads), 0, stream, src, dst, elements);
+  hipLaunchKernelGGL(
+      Bf16ToF32Kernel,
+      dim3(static_cast<std::uint32_t>((elements + kThreads - 1U) / kThreads)),
+      dim3(kThreads), 0, stream, src, dst, elements);
 }
 
 static __global__ void SoftmaxScoresBf16InPlaceKernel(std::uint16_t* scores,
@@ -643,9 +642,8 @@ static __global__ void SoftmaxScoresBf16InPlaceKernel(std::uint16_t* scores,
   }
   const float inverse_sum = 1.0F / SoftmaxWaveSum(local_sum);
   for (std::uint32_t key_row = lane; key_row < rows; key_row += 32U) {
-    scores[base + key_row] =
-        DeviceFloatToBf16(DeviceBf16ToFloat(scores[base + key_row]) *
-                          inverse_sum);
+    scores[base + key_row] = DeviceFloatToBf16(
+        DeviceBf16ToFloat(scores[base + key_row]) * inverse_sum);
   }
 }
 

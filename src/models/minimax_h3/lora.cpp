@@ -16,11 +16,7 @@ constexpr std::string_view kPrefixes[] = {
 };
 
 constexpr std::string_view kDitBlockModules[] = {
-    "attn.qkv_proj",
-    "attn.out_proj",
-    "mlp.fc1",
-    "mlp.fc2",
-    "adaln_proj.linear",
+    "attn.qkv_proj", "attn.out_proj", "mlp.fc1", "mlp.fc2", "adaln_proj.linear",
 };
 
 constexpr std::string_view kRefinerBlockModules[] = {
@@ -118,8 +114,7 @@ std::optional<LoraSpec> ParseLoraSpec(std::string_view spec,
   std::string_view path_part = spec;
   float strength = 1.0F;
   const std::size_t colon = spec.rfind(':');
-  if (colon != std::string_view::npos && colon > 0 &&
-      colon + 1 < spec.size()) {
+  if (colon != std::string_view::npos && colon > 0 && colon + 1 < spec.size()) {
     const std::string tail(spec.substr(colon + 1));
     char* end = nullptr;
     const float parsed = std::strtof(tail.c_str(), &end);
