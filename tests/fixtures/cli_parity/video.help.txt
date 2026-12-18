@@ -8,11 +8,12 @@ Arguments:
   [PROMPT]...  Prompt words, joined with spaces
 
 Model & Output:
-  -m, --model <DIR>         MiniMax H3 model directory
-  -o, --output <MP4>        Destination MP4 path
-      --preset <NAME>       exact, exact-1344x768, fast, aggressive, or dev (default: exact)
-      --first-frame <FILE>  FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
-      --last-frame <FILE>   FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+  -m, --model <DIR>          MiniMax H3 model directory
+  -o, --output <MP4>         Destination MP4 path
+      --preset <NAME>        exact, exact-1344x768, fast, aggressive, turbo, turbo-544, turbo-fullres, or dev (default: exact)
+      --first-frame <FILE>   FL2VA first-frame anchor (PNG/JPEG/WebP, display orientation)
+      --last-frame <FILE>    FL2VA last-frame anchor; with --first-frame the first stretches to the canvas and the last is cover-cropped
+      --lora <PATH[:SCALE]>  Fold a MiniMax H3 LoRA safetensors adapter into transformer weights (repeatable)
 
 Denoising:
       --seed <N>           Noise RNG seed (default: 42)

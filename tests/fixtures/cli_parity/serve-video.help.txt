@@ -8,6 +8,7 @@ Options:
 Model:
   -m, --model <DIR>               Operator-supplied MiniMax H3 directory
       --served-model-name <NAME>  Public API model ID (repeatable; the first is primary)
+      --lora <PATH[:SCALE]>       Fold a MiniMax H3 LoRA safetensors adapter into transformer weights (repeatable)
 
 Storage:
       --root <DIR>       Storage root for persistent video jobs (default: video-jobs)
