@@ -54,12 +54,34 @@ lora::Schema BuildMinimaxH3Schema(const ModelInventory& inventory) {
     return std::vector<lora::Slice>{{module + ".weight"}};
   };
 
+  // Diffusers-format names for the same targets. The fused qkv is
+  // [query; key; value] and the fused fc1 is [gate; up] (dit_ops.hip.hpp), so
+  // only the q/k/v trio splits one base tensor into row slices.
+  const auto diffusers = [&schema, &whole](const std::string& native,
+                                           const std::string& name) {
+    const std::string qkv = native + "attn.qkv_proj.weight";
+    const std::vector<int> shape = schema.base(qkv);
+    const int rows = shape.empty() ? 0 : shape[0] / 3;
+    const auto part = [&qkv, rows](int base_row) {
+      return std::vector<lora::Slice>{
+          lora::Slice{.target = qkv, .base_row = base_row, .rows = rows}};
+    };
+    schema.modules.emplace(name + "attn.to_q", part(0));
+    schema.modules.emplace(name + "attn.to_k", part(rows));
+    schema.modules.emplace(name + "attn.to_v", part(2 * rows));
+    schema.modules.emplace(name + "attn.to_out.0",
+                           whole(native + "attn.out_proj"));
+    schema.modules.emplace(name + "ff.net.0.proj", whole(native + "mlp.fc1"));
+    schema.modules.emplace(name + "ff.net.2", whole(native + "mlp.fc2"));
+  };
+
   for (int block = 0; block < 50; ++block) {
     const std::string prefix = "blocks." + std::to_string(block) + ".";
     for (const std::string_view mod : kDitBlockModules) {
       const std::string full = prefix + std::string(mod);
       schema.modules.emplace(full, whole(full));
     }
+    diffusers(prefix, "transformer_blocks." + std::to_string(block) + ".");
   }
   for (int block = 0; block < 2; ++block) {
     const std::string prefix =
@@ -68,6 +90,8 @@ lora::Schema BuildMinimaxH3Schema(const ModelInventory& inventory) {
       const std::string full = prefix + std::string(mod);
       schema.modules.emplace(full, whole(full));
     }
+    diffusers(prefix,
+              "token_refiner.refiner_blocks." + std::to_string(block) + ".");
   }
   for (const std::string_view mod : kGlobalModules) {
     const std::string full(mod);
