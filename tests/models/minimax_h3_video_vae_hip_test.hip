@@ -186,7 +186,16 @@ int main() {
   }
   CHECK(decoder->output_frames() == 22);
   CHECK(decoder->tile_pixels() == 256);
-  CHECK(creation.weight_bytes > 9ULL * 1024ULL * 1024ULL * 1024ULL);
+  // BF16 weights are ~4.6 GiB; FP32 weights are ~9.3 GiB.
+  const char* fp32_env = std::getenv("GUFO_H3_VAE_FP32");
+  const bool fp32_mode =
+      fp32_env != nullptr && std::string_view(fp32_env) == "1";
+  if (fp32_mode) {
+    CHECK(creation.weight_bytes > 9ULL * 1024ULL * 1024ULL * 1024ULL);
+  } else {
+    CHECK(creation.weight_bytes > 4ULL * 1024ULL * 1024ULL * 1024ULL);
+    CHECK(creation.weight_bytes < 5ULL * 1024ULL * 1024ULL * 1024ULL);
+  }
   CHECK(creation.peak_live_bytes < 120ULL * 1024ULL * 1024ULL * 1024ULL);
   CHECK(creation.scratch_address != 0);
   CHECK(creation.swap_bytes == 0);
