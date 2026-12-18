@@ -540,7 +540,7 @@ impl Host for CheckedHost<'_> {
         };
         let (has_selected_frames, selected_frames) = optional(&request.selected_frames);
         let (has_manifest, manifest) = optional(&request.manifest);
-        let loras: Vec<GufoCliBytes> = request.loras.iter().map(|l| text(l)).collect();
+        let loras: Vec<GufoCliBytes> = request.loras.iter().map(&text).collect();
         let request = GufoCliVideoRequest {
             model: text(&request.model),
             output: text(&request.output),
