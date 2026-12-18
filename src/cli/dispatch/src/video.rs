@@ -261,26 +261,23 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
         lora,
     ] = indices;
     let mut loras: Vec<Vec<u8>> = Vec::new();
-    let parsed = match parser.parse_with(
-        args,
-        &|text| host.parse_float(text),
-        &mut |index, _, value| {
+    let parsed =
+        match parser.parse_with(args, &|text| host.parse_float(text), &mut |index, _, value| {
             if index == lora {
                 loras.push(value.to_vec());
             }
             Ok(())
-        },
-    ) {
-        Err(message) => {
-            error(&[&message]);
-            return 2;
-        }
-        Ok(parsed) if parsed.help => {
-            print(&parser.help());
-            return 0;
-        }
-        Ok(parsed) => parsed,
-    };
+        }) {
+            Err(message) => {
+                error(&[&message]);
+                return 2;
+            }
+            Ok(parsed) if parsed.help => {
+                print(&parser.help());
+                return 0;
+            }
+            Ok(parsed) => parsed,
+        };
     let request = Request {
         model: parsed.bytes(model).unwrap_or_default(),
         output: parsed.bytes(output).unwrap_or_default(),

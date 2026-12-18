@@ -194,7 +194,9 @@ fn members_and_defaults() {
         "minimax-h3-turbo-544 p 960x544 5 turbo-960x544 mp4 seed=42 d=121 f=None s=None None None"
     );
     assert_eq!(
-        json(r#"{"model":"minimax-h3-turbo-fullres","prompt":"p","seconds":"5","size":"1344x768"}"#),
+        json(
+            r#"{"model":"minimax-h3-turbo-fullres","prompt":"p","seconds":"5","size":"1344x768"}"#
+        ),
         "minimax-h3-turbo-fullres p 1344x768 5 turbo-1344x768 mp4 seed=42 d=121 f=None s=None None None"
     );
     let mismatch =
