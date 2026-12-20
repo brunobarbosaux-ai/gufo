@@ -51,8 +51,10 @@ lora::Schema BuildMinimaxH3Schema(const ModelInventory& inventory) {
   };
 
   // Diffusers-format names for the same targets. The fused qkv is
-  // [query; key; value] and the fused fc1 is [gate; up] (dit_ops.hip.hpp), so
-  // only the q/k/v trio splits one base tensor into row slices.
+  // [query; key; value] and the fused fc1 is [gate; up] (dit_ops.hip.hpp).
+  // The q/k/v trio splits one base tensor into row slices. The fc1 halves
+  // are swapped in diffusers format: the file has [value; gate] while Gufo's
+  // target is [gate; value], so fc1 also needs two slices.
   const auto diffusers = [&schema, &whole](const std::string& native,
                                            const std::string& name) {
     const std::string qkv = native + "attn.qkv_proj.weight";
@@ -67,7 +69,20 @@ lora::Schema BuildMinimaxH3Schema(const ModelInventory& inventory) {
     schema.modules.emplace(name + "attn.to_v", part(2 * rows));
     schema.modules.emplace(name + "attn.to_out.0",
                            whole(native + "attn.out_proj"));
-    schema.modules.emplace(name + "ff.net.0.proj", whole(native + "mlp.fc1"));
+
+    const std::string fc1 = native + "mlp.fc1.weight";
+    const std::vector<int> fc1_shape = schema.base(fc1);
+    const int half = fc1_shape.empty() ? 0 : fc1_shape[0] / 2;
+    if (half > 0) {
+      schema.modules.emplace(
+          name + "ff.net.0.proj",
+          std::vector<lora::Slice>{
+              lora::Slice{.target = fc1, .base_row = half, .rows = half},
+              lora::Slice{.target = fc1, .base_row = 0, .rows = half}});
+    } else {
+      schema.modules.emplace(name + "ff.net.0.proj", whole(native + "mlp.fc1"));
+    }
+
     schema.modules.emplace(name + "ff.net.2", whole(native + "mlp.fc2"));
   };
 

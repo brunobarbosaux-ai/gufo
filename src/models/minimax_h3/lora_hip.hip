@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace gufo::minimax_h3 {
@@ -105,25 +106,29 @@ bool ApplyLoraToBf16Weight(const LoraSet* loras, std::string_view tensor_name,
   }
 
   // Serialize rocBLAS handle usage because DitBlockSession can load blocks
-  // concurrently across worker threads. Cache the handle to avoid per-tensor
-  // rocBLAS initialization overhead across 250+ DiT tensors.
+  // concurrently across worker threads. Cache one handle per device so a
+  // model split over multiple GPUs folds on a handle bound to its own
+  // device, avoiding per-tensor rocBLAS initialization overhead across
+  // 250+ DiT tensors.
   static std::mutex rocblas_mutex;
   std::lock_guard<std::mutex> lock(rocblas_mutex);
 
-  static rocblas_handle cached_handle = nullptr;
+  static std::unordered_map<int, rocblas_handle> cached_handles;
   rocblas_status rstatus = rocblas_status_success;
-  if (cached_handle == nullptr) {
-    rstatus = rocblas_create_handle(&cached_handle);
+  auto cached = cached_handles.find(device);
+  if (cached == cached_handles.end()) {
+    rocblas_handle created = nullptr;
+    rstatus = rocblas_create_handle(&created);
     if (rstatus != rocblas_status_success) {
-      cached_handle = nullptr;
       if (error != nullptr) {
         *error = "rocblas_create_handle failed during MiniMax H3 LoRA fold";
       }
       return false;
     }
-    (void)rocblas_set_atomics_mode(cached_handle, rocblas_atomics_not_allowed);
+    (void)rocblas_set_atomics_mode(created, rocblas_atomics_not_allowed);
+    cached = cached_handles.emplace(device, created).first;
   }
-  rocblas_handle handle = cached_handle;
+  rocblas_handle handle = cached->second;
   (void)rocblas_set_stream(handle, stream);
 
   bool ok = true;
