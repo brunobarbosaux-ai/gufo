@@ -31,7 +31,7 @@ fi
 
 work=$(mktemp -d)
 name="strycast-$TAG-linux-x86_64"
-gh release download "$TAG" --repo "$REPO" --dir "$work" --pattern "$name.tar.gz" --pattern SHA256SUMS
+gh release download "$TAG" --repo "$REPO" --dir "$work" --pattern "$name.tar.gz" --pattern SHA256SUMS --pattern distribution.json
 (cd "$work" && sha256sum -c SHA256SUMS)
 mkdir "$work/context"
 tar -xzf "$work/$name.tar.gz" -C "$work/context"
