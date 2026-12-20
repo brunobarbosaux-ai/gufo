@@ -43,6 +43,11 @@ for d in /nix/store/*-util-linux-minimal-*-dev; do [ -f "$d/include/uuid/uuid.h"
 for d in /nix/store/*-util-linux-minimal-*-lib; do
   [ -f "$d/lib/libuuid.so" ] && flags="$flags -L$d/lib -Wl,-rpath,$d/lib"
 done
+# Gufo v0.42+ finds libuuid with find_path/find_library (REQUIRED).
+for d in /nix/store/*-util-linux-minimal-*-dev /nix/store/*-util-linux-minimal-*-lib; do
+  { [ -f "$d/include/uuid/uuid.h" ] || [ -f "$d/lib/libuuid.so" ]; } &&
+    export CMAKE_PREFIX_PATH="$d${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+done
 rust=()
 [ -x "$HOME/.cargo/bin/cargo" ] &&
   rust=(-DCARGO_EXECUTABLE="$HOME/.cargo/bin/cargo" -DRUSTC_EXECUTABLE="$HOME/.cargo/bin/rustc")

@@ -142,6 +142,12 @@ gpu_tests() {
   for d in /nix/store/*-util-linux-minimal-*-lib; do
     [ -f "$d/lib/libuuid.so" ] && flags="$flags -L$d/lib -Wl,-rpath,$d/lib"
   done
+  # Since v0.42 Gufo's CMake looks libuuid up itself (find_path/find_library,
+  # REQUIRED), so the same store paths go on CMake's search path too.
+  for d in /nix/store/*-util-linux-minimal-*-dev /nix/store/*-util-linux-minimal-*-lib; do
+    { [ -f "$d/include/uuid/uuid.h" ] || [ -f "$d/lib/libuuid.so" ]; } &&
+      export CMAKE_PREFIX_PATH="$d${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
+  done
   [ -x "$HOME/.cargo/bin/cargo" ] &&
     rust=(-DCARGO_EXECUTABLE="$HOME/.cargo/bin/cargo" -DRUSTC_EXECUTABLE="$HOME/.cargo/bin/rustc")
   if [ $venv_rc != 0 ]; then
@@ -157,7 +163,8 @@ gpu_tests() {
          > "$out/logs/build.log" 2>&1; then
     fail "GPU test build"
     { echo "### GPU tests"; echo; echo "The test tree did not build:"; echo
-      echo '```'; grep -E "error:|FAILED:" "$out/logs/build.log" | sort -u | head -20; echo '```'; echo; } >> "$report"
+      echo '```'; grep -hE "error:|FAILED:|CMake Error" "$out/logs/configure.log" "$out/logs/build.log" 2>/dev/null |
+        sort -u | head -20; echo '```'; echo; } >> "$report"
     return
   fi
   log "run GPU tests"
