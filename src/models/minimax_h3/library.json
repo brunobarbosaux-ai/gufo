@@ -10,6 +10,7 @@
     "minimax_h3_denoiser_hip_test",
     "minimax_h3_dit_hip_test",
     "minimax_h3_generation_test",
+    "minimax_h3_lora_test",
     "minimax_h3_media_test",
     "minimax_h3_presentation_test",
     "minimax_h3_prompt_encoder_hip_test",

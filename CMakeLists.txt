@@ -1949,6 +1949,15 @@ endfunction()
     LABELS "cpu;models;minimax-h3;safetensors;residency;failure-injection")
   endif()
 
+  if (TARGET gufo_minimax_h3)
+  add_executable(minimax_h3_lora_test
+    tests/models/minimax_h3_lora_test.cpp)
+  target_link_libraries(minimax_h3_lora_test PRIVATE gufo_core ${gufo_minimax_h3_test_libraries})
+  add_test(NAME minimax_h3_lora_test COMMAND minimax_h3_lora_test)
+  set_tests_properties(minimax_h3_lora_test PROPERTIES
+    LABELS "cpu;models;minimax-h3;lora")
+  endif()
+
   if (TARGET gufo_qwen3_tts)
   add_executable(qwen3_tts_loader_test
     tests/models/qwen3_tts/loader_test.cpp)

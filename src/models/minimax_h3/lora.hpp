@@ -2,6 +2,7 @@
 #define GUFO_MODELS_MINIMAX_H3_LORA_HPP_
 
 #include <filesystem>
+#include <functional>
 #include <gufo/ext/experimental/lora_adapter.hpp>
 #include <memory>
 #include <optional>
@@ -13,6 +14,13 @@
 #include "src/models/minimax_h3/runtime.hpp"
 
 namespace gufo::minimax_h3 {
+
+/// Base tensor shape by Gufo tensor name, or empty when it does not exist.
+using BaseShape = std::function<std::vector<int>(std::string_view)>;
+
+/// Maps MiniMax H3 module names onto base tensors: the native names and the
+/// diffusers-format names of the DiT and token-refiner blocks.
+[[nodiscard]] lora::Schema BuildLoraSchema(const BaseShape& base);
 
 struct LoraSpec {
   std::filesystem::path path;
